@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "../../ingenieria_app"
+		},
+		{
+			"path": "../../../../02 PY2/IA/chat_LAN"
+		},
+		{
+			"path": "../../../../02 PY2/ia_compatibilizador"
+		},
+		{
+			"path": ".."
+		}
+	],
+	"settings": {
+		"python-envs.defaultEnvManager": "ms-python.python:system",
+		"git.ignoreLimitWarning": true
+	}
+}

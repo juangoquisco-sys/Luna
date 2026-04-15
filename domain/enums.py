@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+STAGE_MEMORY_EXTRACT = "memory_extract"
+STAGE_MEMORY_REVIEW = "memory_review"
+STAGE_PLAN_EXTRACT = "plan_extract"
+STAGE_PLAN_REVIEW = "plan_review"
+STAGE_COMPARE_REVIEW = "compare_review"
+STAGE_QUALITY_GATE = "quality_gate"
+STAGE_FINAL_REPORT = "final_report"
+
+JOB_STATUS_PENDING = "pending"
+JOB_STATUS_RUNNING = "running"
+JOB_STATUS_COMPLETED = "completed"
+JOB_STATUS_FAILED = "failed"
+JOB_STATUS_CANCELLED = "cancelled"
+
+STAGE_STATUS_PENDING = "pending"
+STAGE_STATUS_QUEUED = "queued"
+STAGE_STATUS_RUNNING = "running"
+STAGE_STATUS_COMPLETED = "completed"
+STAGE_STATUS_FAILED = "failed"
+STAGE_STATUS_SKIPPED = "skipped"
+
+DEFAULT_STAGE_ORDER = [
+    STAGE_MEMORY_EXTRACT,
+    STAGE_MEMORY_REVIEW,
+    STAGE_PLAN_EXTRACT,
+    STAGE_PLAN_REVIEW,
+    STAGE_COMPARE_REVIEW,
+    STAGE_QUALITY_GATE,
+    STAGE_FINAL_REPORT,
+]

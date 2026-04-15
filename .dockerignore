@@ -1,0 +1,12 @@
+.git
+.venv
+Lib
+Scripts
+share
+__pycache__
+*.pyc
+*.log
+.env
+app/.env
+app/uploads
+tests

@@ -1,0 +1,137 @@
+name: luna
+
+services:
+  luna_db:
+    image: postgres:16
+    container_name: luna_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-luna_db}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      - "${DB_PORT:-5434}:5432"
+    volumes:
+      - luna_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-luna_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  luna_redis:
+    image: redis:7-alpine
+    container_name: luna_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  luna_api:
+    build:
+      context: .
+    container_name: luna_api
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: ${REDIS_URL:-redis://luna_redis:6379/0}
+      LUNA_PIPELINE_MODE: ${LUNA_PIPELINE_MODE:-legacy}
+      OLLAMA_API_URL: ${OLLAMA_API_URL:-http://host.docker.internal:11434}
+    command: ["python", "-m", "uvicorn", "luna.backend_api:app", "--host", "0.0.0.0", "--port", "8602"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8602/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    ports:
+      - "${LUNA_API_PORT:-8602}:8602"
+    volumes:
+      - ./app/uploads:/opt/luna/app/uploads
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_next_api:
+    build:
+      context: .
+    container_name: luna_next_api
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "uvicorn", "app_api.main:app", "--host", "0.0.0.0", "--port", "8610"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8610/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    ports:
+      - "8610:8610"
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_app:
+    build:
+      context: .
+    container_name: luna_app
+    restart: unless-stopped
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_api:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: ${REDIS_URL:-redis://luna_redis:6379/0}
+      LUNA_PIPELINE_MODE: ${LUNA_PIPELINE_MODE:-legacy}
+      LUNA_API_URL: http://luna_api:8602
+      FLASK_API_URL: http://luna_api:8602
+      OLLAMA_API_URL: ${OLLAMA_API_URL:-http://host.docker.internal:11434}
+      MIKROTIK_GATEWAY: ${MIKROTIK_GATEWAY:-172.16.10.1}
+      MIKROTIK_LAN_PREFIX: ${MIKROTIK_LAN_PREFIX:-24}
+      MIKROTIK_API_USER: ${MIKROTIK_API_USER:-}
+      MIKROTIK_API_PASSWORD: ${MIKROTIK_API_PASSWORD:-}
+      MIKROTIK_API_PORT: ${MIKROTIK_API_PORT:-8728}
+      MIKROTIK_API_SSL: ${MIKROTIK_API_SSL:-0}
+      LUNA_SMB_USER: ${LUNA_SMB_USER:-}
+      LUNA_SMB_PASSWORD: ${LUNA_SMB_PASSWORD:-}
+    ports:
+      - "${LUNA_APP_PORT:-8502}:8502"
+    volumes:
+      - ./app/uploads:/opt/luna/app/uploads
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+volumes:
+  luna_postgres_data:

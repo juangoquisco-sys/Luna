@@ -1,0 +1,227 @@
+name: luna
+
+services:
+  luna_orchestrator:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_orchestrator
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+      LUNA_ORCHESTRATOR_INTERVAL_SEC: ${LUNA_ORCHESTRATOR_INTERVAL_SEC:-8}
+    command: ["python", "-m", "workers.orchestrator"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_memory_extract:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_memory_extract
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_memory_extract"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_memory_review:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_memory_review
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_memory_review"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_plan_extract:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_plan_extract
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_plan_extract"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_plan_review:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_plan_review
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_plan_review"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_compare:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_compare
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_compare"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_quality:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_quality
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_quality_gate"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
+
+  luna_worker_finalize:
+    profiles: ["platform-workers"]
+    build:
+      context: .
+    container_name: luna_worker_finalize
+    restart: unless-stopped
+    working_dir: /opt/luna
+    env_file:
+      - ./app/.env
+    depends_on:
+      luna_db:
+        condition: service_healthy
+      luna_redis:
+        condition: service_started
+      luna_next_api:
+        condition: service_healthy
+    environment:
+      DB_HOST: luna_db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-luna_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      REDIS_URL: redis://luna_redis:6379/0
+    command: ["python", "-m", "workers.worker_finalize"]
+    volumes:
+      - ./data:/opt/luna/data
+      - ./storage:/opt/luna/storage
