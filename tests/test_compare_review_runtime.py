@@ -145,3 +145,106 @@ def test_run_compare_review_resolves_secondary_provider_model(tmp_path, monkeypa
     assert result["provider"] == "deepseek"
     assert traces[0]["model_name"] == "deepseek-reasoner"
     assert traces[0]["provider"] == "deepseek"
+
+
+def test_run_compare_review_uses_structured_vlm_pairing(tmp_path, monkeypatch):
+    memory_path = tmp_path / "memoria.docx"
+    plan_path = tmp_path / "plano.pdf"
+    memory_path.write_text("memoria", encoding="utf-8")
+    plan_path.write_text("plano", encoding="utf-8")
+
+    crop_path = tmp_path / "artifacts" / "plano__d001.png"
+
+    monkeypatch.setattr(
+        "luna.compare_review_runtime._compare_hooks",
+        lambda: {
+            "extract_document_text": lambda path: f"contenido de {path.name}",
+            "pick_llm_backend": lambda: ("openai_compatible", "http://backend", ["gpt-4o"]),
+            "select_best_available_model": lambda models, modo_rapido=False: "gpt-4o",
+            "select_premium_validation_model": lambda models, fallback_model="": fallback_model,
+            "split_text_sections": lambda text, label, target_chars=0: [{"title": label, "content": text}],
+            "select_relevant_memory_sections": lambda sections, max_sections: sections,
+            "build_element_pairings": lambda memory_sections, plan_sections, max_pairs=0: [],
+            "build_element_pair_prompt": lambda project_name, pairing: "prompt",
+            "select_plan_context": lambda memory_section, plan_sections, max_sections=3: "context",
+            "build_chunk_prompt": lambda project_name, memory_section, plan_context: "chunk-prompt",
+            "call_llm": lambda prompt, model, provider, base_url="", num_predict=0, num_ctx=0: '{"observaciones":[]}',
+            "parse_observations": lambda raw: [
+                {
+                    "titulo_ia": "Revision C-101",
+                    "elemento": "C-101",
+                    "ubicacion": "Detalle C-101",
+                    "memoria_calculo": "25x60",
+                    "plano_cad": "25x50",
+                    "resumen_ia": "Contraste visual",
+                    "recomendacion_ia": "Corregir",
+                }
+            ],
+            "prepare_final_observations": lambda items: items,
+            "apply_pairing_context": lambda items, pairing: items,
+            "needs_review_pass": lambda observations: False,
+            "build_review_prompt": lambda project_name, docs, observations, max_chars=None: "review",
+            "summarize_document_understanding": lambda content, label: f"Resumen {label}",
+            "max_chars_per_doc": 5000,
+        },
+    )
+    monkeypatch.setattr(
+        "luna.compare_review_runtime.render_detail_crop",
+        lambda source_pdf_path, detail, output_path: output_path.write_bytes(b"png") is None or True,
+    )
+    monkeypatch.setattr(
+        "luna.compare_review_runtime.call_openai_compatible_vision",
+        lambda **kwargs: '{"observaciones":[{"titulo_ia":"Revision C-101","elemento":"C-101","ubicacion":"Detalle C-101","memoria_calculo":"25x60","plano_cad":"25x50","resumen_ia":"Contraste visual","recomendacion_ia":"Corregir"}]}',
+    )
+
+    result = run_compare_review(
+        "Proyecto Demo",
+        [memory_path],
+        [plan_path],
+        modelo="gpt-4o",
+        proveedor="openai",
+        memory_extract_payload={
+            "reviews": [
+                {
+                    "name": "memoria.docx",
+                    "summary": "Memoria",
+                    "anchors": [
+                        {
+                            "anchor_id": "memoria__a001",
+                            "element_id": "C-101",
+                            "source_kind": "table",
+                            "excerpt_text": "C-101 25x60",
+                            "table_text": "C-101 25x60",
+                            "section_title": "CUADRO",
+                        }
+                    ],
+                }
+            ]
+        },
+        plan_extract_payload={
+            "reviews": [
+                {
+                    "name": "plano.pdf",
+                    "summary": "Plano",
+                    "details": [
+                        {
+                            "detail_id": "plano__d001",
+                            "detail_title": "DETALLE DE CORTE C-101",
+                            "page_number": 1,
+                            "element_tokens": ["C-101"],
+                            "match_score": 90,
+                            "source_pdf_path": str(plan_path),
+                            "crop_bbox": [0, 0, 100, 100],
+                        }
+                    ],
+                }
+            ]
+        },
+        artifact_dir=tmp_path / "artifacts",
+    )
+
+    assert result["pairings_count"] == 1
+    assert result["observations"][0]["pair_id"]
+    assert result["observations"][0]["detail_title"] == "DETALLE DE CORTE C-101"
+    assert result["visual_evidences"][0]["path"].endswith("plano__d001.png")
+    assert result["pair_artifacts"][0]["artifact_type"] == "plan_detail_crop_png"

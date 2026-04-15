@@ -440,7 +440,7 @@ def render_block_analysis_workspace(ctx: dict[str, Any]) -> None:
             st.markdown("**Subir memoria (.docx)**")
             word_upload = st.file_uploader(
                 "Subir memoria (.docx)",
-                type=["docx", "doc"],
+                type=["docx"],
                 key=f"uploader_word_{ctx['_active_block_id']()}",
                 label_visibility="collapsed",
                 disabled=word_stage_locked,
@@ -452,10 +452,10 @@ def render_block_analysis_workspace(ctx: dict[str, Any]) -> None:
     if selected_stage == "cad":
         with st.container(border=True):
             _render_stage_header(st, "2. Revision de planos")
-            st.markdown("**Subir plano (.pdf, .dxf, .dwg)**")
+            st.markdown("**Subir plano (.pdf vectorial)**")
             cad_upload = st.file_uploader(
-                "Subir plano (.pdf, .dxf, .dwg)",
-                type=["pdf", "dxf", "dwg"],
+                "Subir plano (.pdf vectorial)",
+                type=["pdf"],
                 key=f"uploader_cad_{ctx['_active_block_id']()}",
                 label_visibility="collapsed",
                 disabled=cad_stage_locked,

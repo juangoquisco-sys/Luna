@@ -25,7 +25,7 @@ STAGE_MODEL_POLICY = {
     STAGE_MEMORY_REVIEW: StageModelPolicy("deepseek", "deepseek-reasoner", "revision tecnica profunda de memoria"),
     STAGE_PLAN_EXTRACT: StageModelPolicy("system", "cad-parser", "extraccion estructurada de planos"),
     STAGE_PLAN_REVIEW: StageModelPolicy("deepseek", "deepseek-reasoner", "revision tecnica profunda de planos"),
-    STAGE_COMPARE_REVIEW: StageModelPolicy("openai", "gpt-5.4-pro", "compatibilizacion cruzada de memoria y planos"),
+    STAGE_COMPARE_REVIEW: StageModelPolicy("openai", "gpt-4o", "compatibilizacion visual cruzada de memoria y planos"),
     STAGE_QUALITY_GATE: StageModelPolicy("openai", "gpt-5.4-pro", "validacion final y control de calidad"),
     STAGE_FINAL_REPORT: StageModelPolicy("openai", "gpt-5.4-pro", "redaccion final del reporte profesional"),
 }

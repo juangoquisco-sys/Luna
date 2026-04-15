@@ -1550,6 +1550,19 @@ def render_observations(
     if backend_ok and job_id and job_state == "completado":
         evidences = load_job_evidences(job_id)
         report_bytes = load_job_report_bytes(job_id) or b""
+        if not evidences:
+            for artifact in load_job_artifacts(job_id, artifact_type="plan_detail_crop_png"):
+                artifact_path = str((artifact or {}).get("path") or "").strip()
+                if artifact_path and Path(artifact_path).exists():
+                    meta = dict((artifact or {}).get("meta_json") or {})
+                    evidences.append(
+                        {
+                            "label": str(meta.get("detail_title") or Path(artifact_path).name),
+                            "path": artifact_path,
+                            "kind": "plan_detail_crop",
+                            "source": str(meta.get("element") or ""),
+                        }
+                    )
 
     if job_state == "error" and not observations:
         st.divider()
@@ -1670,6 +1683,9 @@ def render_observations(
                             st.write(line)
                 if recommendation:
                     st.warning(f"Correccion / recomendacion: {recommendation}")
+                crop_path = str(observation.get("crop_path") or "").strip()
+                if crop_path and Path(crop_path).exists():
+                    st.image(crop_path, caption=_ui_text(observation.get("detail_title") or "Detalle detectado"), use_container_width=True)
 
     if backend_ok and job_id:
         if evidences:

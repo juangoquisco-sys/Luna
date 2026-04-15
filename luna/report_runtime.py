@@ -272,6 +272,36 @@ def generate_report_docx_bytes(
         run.font.size = Pt(9)
         plan_p.add_run(clean_text(sections["plan"], "Sin dato explicito en plano.")).font.size = Pt(9)
 
+        memory_source = clean_text(str(obs.get("memory_anchor_text") or ""), "")
+        if memory_source:
+            memory_source_p = doc.add_paragraph()
+            run = memory_source_p.add_run("Texto fuente de memoria: ")
+            run.bold = True
+            run.font.size = Pt(9)
+            memory_source_p.add_run(memory_source).font.size = Pt(9)
+
+        detail_title = clean_text(str(obs.get("detail_title") or ""), "")
+        if detail_title:
+            detail_title_p = doc.add_paragraph()
+            run = detail_title_p.add_run("Detalle identificado en plano: ")
+            run.bold = True
+            run.font.size = Pt(9)
+            detail_title_p.add_run(detail_title).font.size = Pt(9)
+
+        crop_path = Path(str(obs.get("crop_path") or "").strip()) if str(obs.get("crop_path") or "").strip() else None
+        if crop_path is not None and crop_path.exists():
+            crop_caption = doc.add_paragraph()
+            crop_caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            crop_run = crop_caption.add_run(detail_title or crop_path.name)
+            crop_run.bold = True
+            crop_run.font.size = Pt(9)
+            try:
+                doc.add_picture(str(crop_path), width=Cm(14.5))
+                doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+            except Exception:
+                fallback = doc.add_paragraph()
+                fallback.add_run(f"No se pudo insertar el recorte: {crop_path.name}").font.size = Pt(8)
+
         status_p = doc.add_paragraph()
         run = status_p.add_run("Estado: ")
         run.bold = True
@@ -345,7 +375,7 @@ def generate_report_docx_bytes(
         section_number += 1
         intro = doc.add_paragraph()
         intro.add_run("Las siguientes capturas fueron generadas automaticamente durante la revision. ").bold = True
-        intro.add_run("El modelo de AutoCAD se toma como fuente principal y los layouts se usan como apoyo visual.")
+        intro.add_run("Corresponden a recortes del plano usados por la compatibilizacion visual.")
         add_small_spacer(doc)
 
         for evidence in evidences[:4]:

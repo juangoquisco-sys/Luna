@@ -22,6 +22,8 @@ from luna.compare_context import (
 )
 from luna.compare_review_runtime import run_compare_review
 from luna.document_review_runtime import run_document_review
+from luna.memory_anchor_runtime import extract_memory_anchors
+from luna.plan_vector_runtime import extract_plan_details
 from luna.report_runtime import generate_report_docx_bytes
 
 
@@ -308,13 +310,28 @@ def _memory_extract(job: dict, report: ProgressCallback) -> StageExecutionResult
     files = _latest_files(job["block_id"], "memory")
     if not files:
         raise ValueError("El bloque no tiene archivos de memoria registrados.")
-    report(45, "Construyendo inventario tecnico de memoria.")
+    report(45, "Construyendo anchors estructurados de memoria.")
+    reviews: list[dict[str, Any]] = []
+    anchors: list[dict[str, Any]] = []
+    for file_row in files:
+        source_path = Path(file_row["stored_path"])
+        if source_path.suffix.lower() != ".docx":
+            raise ValueError("La compatibilizacion VLM v1 exige memoria en formato .docx.")
+        review = extract_memory_anchors(source_path)
+        if review.get("error"):
+            raise ValueError(str(review["error"]))
+        review["source_file"] = file_row["original_name"]
+        reviews.append(review)
+        anchors.extend(list(review.get("anchors", [])))
     payload = {
         "job_id": str(job["id"]),
         "block_id": job["block_id"],
         "stage_name": "memory_extract",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model_policy": _policy("memory_extract"),
+        "reviews": reviews,
+        "anchors": anchors,
+        "anchors_count": len(anchors),
         "memory_files": [
             {
                 "id": row["id"],
@@ -327,15 +344,15 @@ def _memory_extract(job: dict, report: ProgressCallback) -> StageExecutionResult
         ],
     }
     path = _write_json(str(job["id"]), "memory_extract", "memory_extract.json", payload)
-    report(85, "Memoria indexada y lista para revision.")
+    report(85, "Memoria indexada y lista para pairing.")
     return StageExecutionResult(
-        message=f"Extraccion de memoria completada con {len(files)} archivo(s).",
+        message=f"Extraccion de memoria completada con {len(anchors)} anchor(s).",
         artifacts=[
             GeneratedArtifact(
                 artifact_type="memory_extract_json",
                 path=path,
                 mime_type="application/json",
-                meta_json={"files_count": len(files)},
+                meta_json={"files_count": len(files), "anchors_count": len(anchors)},
             )
         ],
     )
@@ -359,13 +376,28 @@ def _plan_extract(job: dict, report: ProgressCallback) -> StageExecutionResult:
     files = _latest_files(job["block_id"], "plan")
     if not files:
         raise ValueError("El bloque no tiene archivos de plano registrados.")
-    report(45, "Construyendo inventario tecnico de planos.")
+    report(45, "Construyendo indice vectorial de detalles de plano.")
+    reviews: list[dict[str, Any]] = []
+    details: list[dict[str, Any]] = []
+    for file_row in files:
+        source_path = Path(file_row["stored_path"])
+        if source_path.suffix.lower() != ".pdf":
+            raise ValueError("La compatibilizacion VLM v1 exige planos en PDF vectorial.")
+        review = extract_plan_details(source_path)
+        if review.get("error"):
+            raise ValueError(str(review["error"]))
+        review["source_file"] = file_row["original_name"]
+        reviews.append(review)
+        details.extend(list(review.get("details", [])))
     payload = {
         "job_id": str(job["id"]),
         "block_id": job["block_id"],
         "stage_name": "plan_extract",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model_policy": _policy("plan_extract"),
+        "reviews": reviews,
+        "details": details,
+        "details_count": len(details),
         "plan_files": [
             {
                 "id": row["id"],
@@ -378,15 +410,15 @@ def _plan_extract(job: dict, report: ProgressCallback) -> StageExecutionResult:
         ],
     }
     path = _write_json(str(job["id"]), "plan_extract", "plan_extract.json", payload)
-    report(85, "Planos indexados y listos para revision.")
+    report(85, "Planos indexados y listos para recorte.")
     return StageExecutionResult(
-        message=f"Extraccion de planos completada con {len(files)} archivo(s).",
+        message=f"Extraccion de planos completada con {len(details)} detalle(s).",
         artifacts=[
             GeneratedArtifact(
                 artifact_type="plan_extract_json",
                 path=path,
                 mime_type="application/json",
-                meta_json={"files_count": len(files)},
+                meta_json={"files_count": len(files), "details_count": len(details)},
             )
         ],
     )
@@ -410,6 +442,8 @@ def _compare_review(job: dict, report: ProgressCallback) -> StageExecutionResult
     stage_policy = _policy("compare_review")
     requested_model_name = str(stage_policy.get("model_name") or "").strip() or None
     requested_provider = str(stage_policy.get("provider") or "").strip() or None
+    memory_extract = _load_latest_artifact_json(str(job["id"]), "memory_extract_json")
+    plan_extract = _load_latest_artifact_json(str(job["id"]), "plan_extract_json")
     memory_review = _load_latest_artifact_json(str(job["id"]), "memory_review_json")
     plan_review = _load_latest_artifact_json(str(job["id"]), "plan_review_json")
     selected_memory_review = _load_optional_artifact_json(str(job["id"]), "selected_memory_review_json")
@@ -442,6 +476,9 @@ def _compare_review(job: dict, report: ProgressCallback) -> StageExecutionResult
         "modelo": requested_model_name,
         "proveedor": requested_provider,
         "modo_rapido": False,
+        "memory_extract_payload": memory_extract,
+        "plan_extract_payload": plan_extract,
+        "artifact_dir": _stage_dir(str(job["id"]), "compare_review"),
         "supplemental_review_payloads": supplemental_review_payloads,
         "seed_observations": seed_observations,
         "llm_trace_callback": _build_llm_trace_recorder(str(job["id"]), "compare_review"),
@@ -467,6 +504,8 @@ def _compare_review(job: dict, report: ProgressCallback) -> StageExecutionResult
     elif selected_seed_observations:
         observations = merge_compare_observations(observations, selected_seed_observations)
     report(60, "Construyendo matriz comparativa de compatibilizacion.")
+    pair_artifacts = list(compare_runtime.get("pair_artifacts", []))
+    visual_evidences = list(compare_runtime.get("visual_evidences", []))
     payload = {
         "job_id": str(job["id"]),
         "stage_name": "compare_review",
@@ -485,6 +524,9 @@ def _compare_review(job: dict, report: ProgressCallback) -> StageExecutionResult
         "memory_observations_count": len(memory_obs),
         "plan_observations_count": len(plan_obs),
         "pairings_count": int(compare_runtime.get("pairings_count", 0) or 0),
+        "pairings": list(compare_runtime.get("pairings", [])),
+        "pair_artifacts": pair_artifacts,
+        "visual_evidences": visual_evidences,
         "documents": list(compare_runtime.get("documents", [])),
         "trace": list(compare_runtime.get("trace", [])),
         "supplemental_context_used": bool(compare_runtime.get("supplemental_context_used")),
@@ -500,17 +542,34 @@ def _compare_review(job: dict, report: ProgressCallback) -> StageExecutionResult
         ),
     }
     path = _write_json(str(job["id"]), "compare_review", "compare_review.json", payload)
+    artifacts = [
+        GeneratedArtifact(
+            artifact_type="compare_review_json",
+            path=path,
+            mime_type="application/json",
+            meta_json={"observations_count": len(observations)},
+        )
+    ]
+    for item in pair_artifacts:
+        artifact_path = Path(str(item.get("path") or ""))
+        if not artifact_path.exists():
+            continue
+        artifact_type = str(item.get("artifact_type") or "").strip()
+        if not artifact_type:
+            continue
+        mime_type = str(item.get("mime_type") or "application/octet-stream").strip()
+        artifacts.append(
+            GeneratedArtifact(
+                artifact_type=artifact_type,
+                path=artifact_path,
+                mime_type=mime_type,
+                meta_json=dict(item.get("meta_json") or {}),
+            )
+        )
     report(92, "Comparacion tecnica almacenada.")
     return StageExecutionResult(
         message=f"Compatibilizacion completada con {len(observations)} observacion(es).",
-        artifacts=[
-            GeneratedArtifact(
-                artifact_type="compare_review_json",
-                path=path,
-                mime_type="application/json",
-                meta_json={"observations_count": len(observations)},
-            )
-        ],
+        artifacts=artifacts,
     )
 
 
@@ -560,6 +619,7 @@ def _final_report(job: dict, report: ProgressCallback) -> StageExecutionResult:
     memory_files = _latest_files(job["block_id"], "memory")
     plan_files = _latest_files(job["block_id"], "plan")
     reading_evidences = list(compare_review.get("reading_evidences", []))
+    visual_evidences = list(compare_review.get("visual_evidences", []))
     effective_model_name = str(
         compare_review.get("effective_model_name")
         or compare_review.get("runtime_review_model_name")
@@ -581,6 +641,8 @@ def _final_report(job: dict, report: ProgressCallback) -> StageExecutionResult:
         "observations_count": len(compare_review.get("observations", [])),
         "reading_evidences_count": len(reading_evidences),
         "reading_evidences": reading_evidences[:8],
+        "visual_evidences_count": len(visual_evidences),
+        "visual_evidences": visual_evidences[:8],
         "top_observations": [
             item.get("titulo_ia", "")
             for item in compare_review.get("observations", [])[:5]
@@ -597,7 +659,7 @@ def _final_report(job: dict, report: ProgressCallback) -> StageExecutionResult:
         analysis_started_at=str(job.get("created_at") or ""),
         model_name=effective_model_name,
         observations=list(compare_review.get("observations", [])),
-        evidences=[],
+        evidences=visual_evidences,
         reading_evidences=reading_evidences,
     )
     md_lines = [

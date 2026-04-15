@@ -15,10 +15,10 @@ def test_memory_review_uses_deepseek_reasoner():
     assert policy.model_name == "deepseek-reasoner"
 
 
-def test_compare_review_uses_gpt_54_pro():
+def test_compare_review_uses_gpt_4o():
     policy = policy_for_stage("compare_review")
     assert policy.provider == "openai"
-    assert policy.model_name == "gpt-5.4-pro"
+    assert policy.model_name == "gpt-4o"
 
 
 def test_default_pipeline_exposes_model_policy():

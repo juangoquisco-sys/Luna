@@ -91,13 +91,69 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
 
     memory_dir = tmp_path / "platform_jobs" / "job-2" / "memory_review"
     plan_dir = tmp_path / "platform_jobs" / "job-2" / "plan_review"
+    memory_extract_dir = tmp_path / "platform_jobs" / "job-2" / "memory_extract"
+    plan_extract_dir = tmp_path / "platform_jobs" / "job-2" / "plan_extract"
     memory_dir.mkdir(parents=True, exist_ok=True)
     plan_dir.mkdir(parents=True, exist_ok=True)
+    memory_extract_dir.mkdir(parents=True, exist_ok=True)
+    plan_extract_dir.mkdir(parents=True, exist_ok=True)
 
     memory_json = memory_dir / "memory_review.json"
     plan_json = plan_dir / "plan_review.json"
+    memory_extract_json = memory_extract_dir / "memory_extract.json"
+    plan_extract_json = plan_extract_dir / "plan_extract.json"
     selected_memory_json = tmp_path / "selected_memory_review.json"
     selected_plan_json = tmp_path / "selected_plan_review.json"
+
+    memory_extract_json.write_text(
+        json.dumps(
+            {
+                "reviews": [
+                    {
+                        "name": "memoria.docx",
+                        "summary": "Memoria indexada",
+                        "anchors": [
+                            {
+                                "anchor_id": "memoria__a001",
+                                "element_id": "C-101",
+                                "source_kind": "table",
+                                "excerpt_text": "C-101 | 25x60",
+                                "table_text": "C-101 | 25x60",
+                                "section_title": "CUADRO DE COLUMNAS",
+                            }
+                        ],
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    plan_extract_json.write_text(
+        json.dumps(
+            {
+                "reviews": [
+                    {
+                        "name": "plano.pdf",
+                        "summary": "Plano indexado",
+                        "details": [
+                            {
+                                "detail_id": "plano__d001",
+                                "detail_title": "DETALLE DE CORTE C-101",
+                                "page_number": 1,
+                                "element_tokens": ["C-101"],
+                                "match_score": 90,
+                                "source_pdf_path": str(plan_path),
+                                "crop_bbox": [0, 0, 100, 100],
+                            }
+                        ],
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     memory_json.write_text(
         json.dumps(
@@ -179,6 +235,9 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
+    crop_file = tmp_path / "platform_jobs" / "job-2" / "compare_review" / "plano__d001.png"
+    crop_file.parent.mkdir(parents=True, exist_ok=True)
+    crop_file.write_bytes(b"png")
     selected_plan_json.write_text(
         json.dumps(
             {
@@ -202,6 +261,8 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
 
     def fake_list_job_artifacts(job_id: str, artifact_type: str | None = None):
         mapping = {
+            "memory_extract_json": [{"path": str(memory_extract_json)}],
+            "plan_extract_json": [{"path": str(plan_extract_json)}],
             "memory_review_json": [{"path": str(memory_json)}],
             "plan_review_json": [{"path": str(plan_json)}],
             "selected_memory_review_json": [{"path": str(selected_memory_json)}],
@@ -248,12 +309,29 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
             "documents": [{"label": "MEMORIA: memoria.docx", "summary": "Resumen"}],
             "trace": ["Elemento 1/1: C-101 -> 1 obs"],
             "provider": "openai",
-            "model": "gpt-5.4-pro",
-            "resolved_model_name": "gpt-5.4-pro",
-            "review_model": "gpt-5.4-pro",
-            "resolved_review_model_name": "gpt-5.4-pro",
+            "model": "gpt-4o",
+            "resolved_model_name": "gpt-4o",
+            "review_model": "gpt-4o",
+            "resolved_review_model_name": "gpt-4o",
             "supplemental_context_used": True,
             "supplemental_contexts_count": len(supplemental_review_payloads or []),
+            "pairings": [{"pair_id": "p-1", "element": "C-101"}],
+            "pair_artifacts": [
+                {
+                    "artifact_type": "plan_detail_crop_png",
+                    "path": str(crop_file),
+                    "mime_type": "image/png",
+                    "meta_json": {"pair_id": "p-1", "element": "C-101", "detail_title": "DETALLE DE CORTE C-101"},
+                }
+            ],
+            "visual_evidences": [
+                {
+                    "label": "DETALLE DE CORTE C-101",
+                    "path": str(crop_file),
+                    "kind": "plan_detail_crop",
+                    "source": "plano.pdf",
+                }
+            ],
             "observations": [
                 {
                     "titulo_ia": "Revision cruzada del elemento C-101",
@@ -275,7 +353,7 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
     assert result.message.startswith("Compatibilizacion completada")
     payload = json.loads((tmp_path / "platform_jobs" / "job-2" / "compare_review" / "compare_review.json").read_text(encoding="utf-8"))
     assert captured_call == {
-        "modelo": "gpt-5.4-pro",
+        "modelo": "gpt-4o",
         "proveedor": "openai",
         "modo_rapido": False,
         "supplemental_contexts_count": 4,
@@ -287,11 +365,12 @@ def test_compare_review_builds_cross_source_observations(tmp_path, monkeypatch):
     assert payload["plan_observations_count"] == 1
     assert payload["pairings_count"] == 1
     assert payload["runtime_provider"] == "openai"
-    assert payload["runtime_model_name"] == "gpt-5.4-pro"
-    assert payload["effective_model_name"] == "gpt-5.4-pro"
+    assert payload["runtime_model_name"] == "gpt-4o"
+    assert payload["effective_model_name"] == "gpt-4o"
     assert payload["supplemental_context_used"] is True
     assert payload["supplemental_contexts_count"] == 4
     assert payload["reading_evidences_count"] == 2
+    assert payload["pair_artifacts"][0]["artifact_type"] == "plan_detail_crop_png"
     assert len(payload["observations"]) == 2
     assert payload["observations"][0]["elemento"] == "C-101"
     assert payload["observations"][1]["elemento"] == "C-202"
