@@ -743,9 +743,9 @@ def update_stage_progress(
                 SET status = %s,
                     current_stage = %s,
                     progress_total = %s,
-                    started_at = COALESCE(started_at, %s),
+                    started_at = COALESCE(started_at, %s::timestamp),
                     finished_at = CASE
-                        WHEN %s IS NOT NULL THEN %s
+                        WHEN %s::timestamp IS NOT NULL THEN %s::timestamp
                         ELSE finished_at
                     END
                 WHERE id = %s;
