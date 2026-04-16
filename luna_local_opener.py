@@ -17,7 +17,7 @@ load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR / "app" / ".env")
 
 HOST_ROOT = str(os.getenv("LUNA_HOST_PROJECT_ROOT", "") or "").strip()
-APP_HOST = os.getenv("LUNA_LOCAL_OPENER_HOST", "127.0.0.1").strip() or "127.0.0.1"
+APP_HOST = os.getenv("LUNA_LOCAL_OPENER_HOST", "0.0.0.0").strip() or "0.0.0.0"
 APP_PORT = int(os.getenv("LUNA_LOCAL_OPENER_PORT", "8711"))
 
 app = FastAPI(title="LUNA Local Opener", version="1.0.0")

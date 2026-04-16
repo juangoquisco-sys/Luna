@@ -8,7 +8,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.views_session import _resolve_study_topbar_state
+from app.views_session import _is_admin_users_panel_open, _resolve_study_topbar_state, _set_admin_users_panel
 
 
 def test_resolve_study_topbar_state_prefers_query_params():
@@ -48,3 +48,13 @@ def test_resolve_study_topbar_state_falls_back_to_session_and_ctx():
     assert level == "compartidos"
     assert share_ip == "172.16.10.20"
     assert share_root == r"\\172.16.10.20\docs"
+
+
+def test_admin_users_panel_toggle_updates_query_params():
+    fake_st = SimpleNamespace(query_params={})
+
+    _set_admin_users_panel(fake_st, True)
+    assert _is_admin_users_panel_open(fake_st) is True
+
+    _set_admin_users_panel(fake_st, False)
+    assert _is_admin_users_panel_open(fake_st) is False

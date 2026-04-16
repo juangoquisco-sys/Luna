@@ -23,6 +23,7 @@ def _review_hooks() -> dict[str, Any]:
         "select_relevant_memory_sections": wa._select_relevant_memory_sections,
         "estimate_single_document_target_count": wa._estimate_single_document_target_count,
         "prepare_final_observations": wa._prepare_final_observations,
+        "enrich_single_document_observations": wa._enrich_single_document_observations,
         "build_memory_internal_consistency_observations": wa._build_memory_internal_consistency_observations,
         "build_single_document_second_pass_prompt": wa._build_single_document_second_pass_prompt,
         "call_llm": wa._call_llm,
@@ -84,11 +85,14 @@ def run_document_review(
         target_chars=1800 if modo_rapido else 2400,
     )
     if source_label.upper().startswith("MEMORIA"):
-        sections = hooks["build_document_windows"](
-            extracted_text,
-            source_label,
-            target_chars=2400 if modo_rapido else 3000,
-        )
+        if "=== PAGINA " in extracted_text.upper():
+            sections = raw_sections
+        else:
+            sections = hooks["build_document_windows"](
+                extracted_text,
+                source_label,
+                target_chars=2400 if modo_rapido else 3000,
+            )
         selected_sections = hooks["select_relevant_memory_sections"](sections, 3 if modo_rapido else 4)
     else:
         sections = raw_sections
@@ -180,6 +184,17 @@ def run_document_review(
                 *hooks["build_single_document_fallback_observations"](selected_sections, source_label),
             ]
         )
+
+    enrich_single_document_observations = hooks.get("enrich_single_document_observations")
+    if callable(enrich_single_document_observations) and observations:
+        observations = enrich_single_document_observations(
+            observations,
+            sections if sections else raw_sections,
+            source_label,
+            extracted_text,
+            reading_evidence,
+        )
+        observations = hooks["prepare_final_observations"](observations)
 
     preview_lines = [line.strip() for line in extracted_text.splitlines() if line.strip()]
     preview_text = "\n".join(preview_lines[:40])[:3500]

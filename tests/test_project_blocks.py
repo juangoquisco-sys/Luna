@@ -13,6 +13,7 @@ from luna.project_blocks import (
     load_project_block,
     update_project_block,
 )
+from app.core.projects import delete_project_storage, rename_project_storage
 
 
 def test_create_and_list_project_blocks(tmp_path: Path):
@@ -63,3 +64,27 @@ def test_delete_project_block_removes_block_file(tmp_path: Path):
 
     assert deleted is True
     assert load_project_block(tmp_path, "Usicayos", block["block_id"]) is None
+
+
+def test_rename_project_storage_moves_directory_and_updates_payload(tmp_path: Path):
+    block = create_project_block(tmp_path, "Usicayos", "Bloque A")
+
+    rename_project_storage(tmp_path, "Usicayos", "Usicayos Renombrado")
+
+    moved = load_project_block(tmp_path, "Usicayos Renombrado", block["block_id"])
+    assert moved is not None
+    assert moved["project_name"] == "Usicayos Renombrado"
+    assert list_project_blocks(tmp_path, "Usicayos") == []
+
+
+def test_delete_project_storage_removes_blocks_and_uploads(tmp_path: Path):
+    create_project_block(tmp_path, "Usicayos", "Bloque A")
+    uploads_root = tmp_path / "uploads"
+    project_upload = uploads_root / "7"
+    project_upload.mkdir(parents=True, exist_ok=True)
+    (project_upload / "archivo.txt").write_text("demo", encoding="utf-8")
+
+    delete_project_storage(tmp_path, "Usicayos", upload_root=uploads_root, project_id=7)
+
+    assert list_project_blocks(tmp_path, "Usicayos") == []
+    assert not project_upload.exists()

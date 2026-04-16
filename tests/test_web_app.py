@@ -15,13 +15,16 @@ import luna.web_app as wa
 
 from luna.web_app import (
     _apply_pairing_context,
+    _build_section_reference_hint,
     _build_document_windows,
     _build_observation_report_sections,
+    _infer_page_reference_from_text,
     _is_technical_observation,
     _observation_has_strong_support,
     _build_review_section_markers,
     _build_pair_evidence_summary,
     _build_word_comment_text,
+    _enrich_single_document_observations,
     _build_memory_internal_consistency_observations,
     _build_single_document_fallback_observations,
     _build_review_markers,
@@ -44,6 +47,7 @@ from luna.web_app import (
     _select_relevant_memory_sections,
     _split_text_sections,
     _select_plan_context,
+    generate_observation_visual_evidences,
 )
 
 
@@ -104,6 +108,17 @@ class TextCleaningTests(unittest.TestCase):
         self.assertGreaterEqual(len(result), 2)
         self.assertIn("VS-B-201", result[0]["content"])
         self.assertTrue(all(len(item["content"]) >= 20 for item in result))
+        self.assertTrue(all(not item["title"].upper().startswith("MEMORIA - TRAMO") for item in result))
+
+    def test_build_section_reference_hint_prefers_page_reference(self):
+        section = {
+            "title": "MEMORIA: calculo.docx - Seccion 4 - Detalles",
+            "content": "=== PAGINA 19 ===\nVIGA V-B-202 25x45",
+        }
+
+        result = _build_section_reference_hint(section, "MEMORIA: calculo.docx")
+
+        self.assertEqual(result, "Pagina 19")
 
     def test_extract_element_inventory_groups_engineering_elements(self):
         raw = (
@@ -540,6 +555,107 @@ class TextCleaningTests(unittest.TestCase):
         self.assertEqual(result[0]["estado"], "OBSERVACION")
         self.assertEqual(result[0]["severidad"], "media")
 
+    def test_prepare_final_observations_professionalizes_short_texts(self):
+        observations = [
+            {
+                "titulo_ia": "Comparación de elementos",
+                "tipo": "error",
+                "severidad": "alta",
+                "ubicacion": "Eje 2 - Corte B",
+                "elemento": "V-D-202",
+                "estado": "NO CONFORME",
+                "memoria_calculo": "V-D-202 25x60 cm",
+                "plano_cad": "V-D-202 25x50 cm",
+                "resumen_ia": "Detalle",
+                "recomendacion_ia": "Corregir",
+                "_has_exact_plan_match": True,
+            }
+        ]
+
+        result = _prepare_final_observations(observations)
+
+        self.assertEqual(len(result), 1)
+        self.assertIn("V-D-202", result[0]["titulo_ia"])
+        self.assertIn("Comprobacion tecnica", result[0]["resumen_ia"])
+        self.assertIn("la memoria consigna", result[0]["resumen_ia"])
+        self.assertIn("el plano consigna", result[0]["resumen_ia"])
+        self.assertIn("control de calidad", result[0]["resumen_ia"])
+        self.assertIn("reemitir memoria y plano", result[0]["recomendacion_ia"].lower())
+        self.assertIn("rne", result[0]["recomendacion_ia"].lower())
+
+    def test_enrich_single_document_observations_adds_clean_page_reference(self):
+        observations = [
+            {
+                "titulo_ia": "Incompatibilidad del elemento VS-D-101",
+                "tipo": "error",
+                "severidad": "alta",
+                "ubicacion": "|||||| / Seccion de memoria / Seccion de memoria",
+                "elemento": "VS-D-101",
+                "estado": "NO CONFORME",
+                "memoria_calculo": "25X60 | 15X60",
+                "resumen_ia": "Texto repetido. Texto repetido.",
+                "recomendacion_ia": "Corregir. Corregir.",
+            }
+        ]
+        sections = [
+            {
+                "title": "=== PAGINA 25 ===",
+                "content": "=== PAGINA 25 ===\nVS-D-101 con seccion 25X60.\nEn otra referencia del mismo elemento figura 15X60.",
+            }
+        ]
+
+        result = _enrich_single_document_observations(observations, sections, "MEMORIA")
+
+        self.assertEqual(result[0]["pagina_referencia"], "Pagina 25")
+        self.assertTrue(result[0]["ubicacion"].startswith("Pagina 25"))
+        self.assertNotIn("||||||", result[0]["ubicacion"])
+        self.assertEqual(result[0]["resumen_ia"], "Texto repetido.")
+        self.assertEqual(result[0]["recomendacion_ia"], "Corregir.")
+        self.assertTrue(any("Pagina 25:" in line for line in result[0]["_comment_evidence_lines"]))
+
+    def test_infer_page_reference_from_index_lines(self):
+        observation = {
+            "titulo_ia": "Inconsistencia en dimensiones de viga VP-B-201",
+            "elemento": "VP-B-201",
+            "ubicacion": "Figura N° 34 Detalle de acero en vigas",
+            "memoria_calculo": "25x60 cm",
+        }
+        source_text = (
+            "INDICE GENERAL\n"
+            "Figura N° 33 Resistencia A Cortante Y Torsión Ubicación de la Viga VP-B-201 28\n"
+            "Figura N° 34 Detalle de acero en vigas 29\n"
+            "Figura N° 35 Ubicación de las placas y columna 30\n"
+        )
+
+        result = _infer_page_reference_from_text(observation, source_text, {})
+
+        self.assertEqual(result, "Pagina 29")
+
+    def test_generate_observation_visual_evidences_creates_reference_card(self):
+        observation = {
+            "titulo_ia": "Incompatibilidad del elemento VS-D-101",
+            "elemento": "VS-D-101",
+            "ubicacion": "Pagina 25 / VIGAS",
+            "_comment_evidence_lines": ["Pagina 25: VS-D-101 con seccion 25X60 y 15X60"],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir) / "cards"
+
+            enriched, evidences = generate_observation_visual_evidences(
+                None,
+                [observation],
+                output_dir,
+                "MEMORIA",
+            )
+
+            self.assertEqual(len(enriched), 1)
+            self.assertEqual(len(evidences), 1)
+            visual_path = Path(enriched[0]["_visual_evidence_path"])
+            self.assertTrue(visual_path.exists())
+            self.assertEqual(visual_path.suffix.lower(), ".png")
+            self.assertEqual(enriched[0]["_visual_evidence_kind"], "reference_card")
+
     def test_build_review_markers_extracts_structural_tokens(self):
         observation = {
             "elemento": "Viga V-D-202",
@@ -805,6 +921,49 @@ class TextCleaningTests(unittest.TestCase):
                 "En VIGAS - Techo: VS-B-201 (25X45)",
             ],
         )
+
+    def test_build_memory_internal_consistency_observations_uses_page_locations_when_available(self):
+        sections = [
+            {
+                "title": "=== PAGINA 12 ===",
+                "inventory": {
+                    "vigas": ["V-B-202"],
+                    "columnas": [],
+                    "zapatas": [],
+                    "losas": [],
+                    "placas": [],
+                    "muros": [],
+                    "ejes": [],
+                    "cortes": [],
+                    "laminas": [],
+                    "dimensiones": ["25X45"],
+                    "aceros": [],
+                },
+                "content": "=== PAGINA 12 ===\nEn segundo piso figura la viga V-B-202 con seccion 25x45.",
+            },
+            {
+                "title": "=== PAGINA 19 ===",
+                "inventory": {
+                    "vigas": ["V-B-202"],
+                    "columnas": [],
+                    "zapatas": [],
+                    "losas": [],
+                    "placas": [],
+                    "muros": [],
+                    "ejes": [],
+                    "cortes": [],
+                    "laminas": [],
+                    "dimensiones": ["25X40"],
+                    "aceros": [],
+                },
+                "content": "=== PAGINA 19 ===\nEn techo figura la viga V-B-202 con seccion 25x40.",
+            },
+        ]
+
+        result = _build_memory_internal_consistency_observations(sections)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["ubicacion"], "Pagina 12 / Pagina 19")
 
     def test_build_word_comment_text_uses_technical_comment_style(self):
         observation = {

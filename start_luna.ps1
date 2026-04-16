@@ -10,6 +10,7 @@ $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DockerPort = 8502
 $ApiPort = 8602
 $DefaultLocalPort = 8502
+$LocalOpenerPort = 8711
 $DockerService = "luna_app"
 $AppUrl = "http://localhost"
 $DockerDesktopExe = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
@@ -17,6 +18,8 @@ $LocalBackendOutLog = Join-Path $ProjectRoot "backend.local.out.log"
 $LocalBackendErrLog = Join-Path $ProjectRoot "backend.local.err.log"
 $LocalUiOutLog = Join-Path $ProjectRoot "streamlit.local.out.log"
 $LocalUiErrLog = Join-Path $ProjectRoot "streamlit.local.err.log"
+$LocalOpenerOutLog = Join-Path $ProjectRoot "local_opener.out.log"
+$LocalOpenerErrLog = Join-Path $ProjectRoot "local_opener.err.log"
 
 function Get-LunaLanUrl {
     param([int]$Port)
@@ -87,6 +90,31 @@ function Wait-LunaApiHttp {
     return $false
 }
 
+function Test-LunaLocalOpenerHttp {
+    param([int]$Port)
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "$AppUrl`:$Port/health" -TimeoutSec 4
+        return $response.StatusCode -eq 200
+    } catch {
+        return $false
+    }
+}
+
+function Wait-LunaLocalOpenerHttp {
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds = 45
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-LunaLocalOpenerHttp -Port $Port) {
+            return $true
+        }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
 function Test-DockerApiAvailable {
     $previousPreference = $ErrorActionPreference
     try {
@@ -130,6 +158,15 @@ function Get-LunaApiProcesses {
         }
 }
 
+function Get-LunaLocalOpenerProcesses {
+    Get-CimInstance Win32_Process |
+        Where-Object {
+            $_.Name -eq "python.exe" -and
+            $_.CommandLine -and
+            $_.CommandLine -match "luna_local_opener\.py"
+        }
+}
+
 function Get-ProcessPortFromCommandLine {
     param([string]$CommandLine)
     $commandText = if ($null -eq $CommandLine) { "" } else { $CommandLine }
@@ -159,6 +196,37 @@ function Stop-LunaLocalProcesses {
         } catch {
             Write-Warning "No se pudo cerrar la instancia backend PID $($process.ProcessId): $($_.Exception.Message)"
         }
+    }
+}
+
+function Ensure-LunaLocalOpener {
+    if (Test-LunaLocalOpenerHttp -Port $LocalOpenerPort) {
+        Write-Host "Local opener ya estaba activo en $AppUrl`:$LocalOpenerPort." -ForegroundColor Green
+        return
+    }
+
+    $openerProcesses = @(Get-LunaLocalOpenerProcesses)
+    foreach ($process in $openerProcesses) {
+        try {
+            Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
+            Write-Host "Cerrada instancia local opener duplicada PID $($process.ProcessId)." -ForegroundColor Yellow
+        } catch {
+            Write-Warning "No se pudo cerrar el local opener PID $($process.ProcessId): $($_.Exception.Message)"
+        }
+    }
+
+    Write-Host "Levantando local opener en el puerto $LocalOpenerPort..." -ForegroundColor Cyan
+    Remove-Item $LocalOpenerOutLog, $LocalOpenerErrLog -ErrorAction SilentlyContinue
+    Start-Process `
+        -FilePath "python" `
+        -ArgumentList @("luna_local_opener.py") `
+        -WorkingDirectory $ProjectRoot `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $LocalOpenerOutLog `
+        -RedirectStandardError $LocalOpenerErrLog | Out-Null
+
+    if (-not (Wait-LunaLocalOpenerHttp -Port $LocalOpenerPort)) {
+        throw "LUNA local opener no respondio en el puerto $LocalOpenerPort."
     }
 }
 
@@ -221,6 +289,7 @@ Push-Location $ProjectRoot
 try {
     if ($Mode -eq "Docker") {
         Stop-LunaLocalProcesses
+        Ensure-LunaLocalOpener
         Start-DockerDesktopEngine
 
         if (-not (Test-DockerServiceRunning) -or -not (Test-LunaHttp -Port $DockerPort)) {
@@ -256,6 +325,8 @@ try {
     } else {
         $targetPort = Get-FreePort -StartPort $DefaultLocalPort
     }
+
+    Ensure-LunaLocalOpener
 
     $existingLocal = @(Get-LunaStreamlitProcesses)
     $existingApi = @(Get-LunaApiProcesses)

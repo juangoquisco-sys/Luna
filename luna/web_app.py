@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import textwrap
 import time
 import zipfile
 import xml.etree.ElementTree as ET
@@ -2052,7 +2053,9 @@ def _build_review_prompt(nombre: str, docs: list[tuple[str, str]], observations:
         "3. Agregar observaciones faltantes si el borrador es pobre o incompleto.\n"
         "4. Mantener solo hallazgos útiles para corrección o revisión técnica.\n"
         "5. Aplicar criterio RNE/NTE peruano: A.040 si corresponde a educación, E.020, E.030, E.050, E.060 y E.070 según aplique.\n"
-        "6. No devuelvas observaciones CONFORME salvo que sea estrictamente necesario, y prioriza NO CONFORME u OBSERVACION.\n\n"
+        "6. Redactar cada descripcion con tono de informe técnico profesional: evidencia verificable, impacto técnico y conclusión de compatibilidad.\n"
+        "7. Redactar cada recomendacion como acción correctiva concreta: corregir, recalcular, unificar criterio documental y volver a validar.\n"
+        "8. No devuelvas observaciones CONFORME salvo que sea estrictamente necesario, y prioriza NO CONFORME u OBSERVACION.\n\n"
         f"DOCUMENTOS:\n{docs_text}\n\n"
         f"BORRADOR ACTUAL:\n{obs_text}\n\n"
         "Responde solo JSON válido con este formato exacto:\n"
@@ -2436,7 +2439,13 @@ def _extract_precise_element_mentions(
         if not line or normalized_element not in line:
             continue
 
-        element_matches = list(_STRUCTURAL_ELEMENT_TOKEN_RE.finditer(line))
+        element_matches = [
+            match
+            for match in _STRUCTURAL_ELEMENT_TOKEN_RE.finditer(line)
+            if _normalize_search_token(match.group(0)) == normalized_element
+            or re.search(r"\d", match.group(0))
+            or "-" in match.group(0)
+        ]
         for index, match in enumerate(element_matches):
             matched_element = _normalize_search_token(match.group(0))
             if matched_element != normalized_element:
@@ -2711,7 +2720,9 @@ def _build_element_pair_prompt(nombre: str, pairing: dict[str, Any]) -> str:
         "7. Usa también criterio normativo RNE/NTE peruano: A.040 si corresponde a educación, E.020, E.030, E.050, E.060 y E.070 según aplique.\n"
         "8. Si en el plano no aparece el nombre exacto del elemento y solo hay pistas parciales, no afirmes incompatibilidad alta: marca revision o devuelve cero hallazgos.\n"
         "9. Usa solo evidencia textual presente arriba. No inventes datos.\n"
-        "10. Devuelve maximo 2 observaciones, pero cada una debe ser concreta y verificable.\n\n"
+        "10. La descripcion debe sonar como informe tecnico profesional: evidencia puntual, contraste entre fuentes, impacto tecnico y conclusion.\n"
+        "11. La recomendacion debe indicar una accion verificable de ingenieria: corregir, unificar criterio, recalcular o reemitir el expediente.\n"
+        "12. Devuelve maximo 2 observaciones, pero cada una debe ser concreta y verificable.\n\n"
         "RESPUESTA SOLO EN JSON:\n"
         '{"observaciones":[{"elemento":"","titulo":"","tipo":"incompatibilidad|error|omision|advertencia|revision","severidad":"critico|alta|media|baja","ubicacion":"","memoria_calculo":"","plano_cad":"","estado":"NO CONFORME|OBSERVACION","descripcion":"","recomendacion":""}]}'
     )
@@ -2866,7 +2877,7 @@ def _build_document_windows(
 
         first_line = current_lines[0]
         title_hint = first_line[:80] if len(first_line) <= 80 else ""
-        title = f"{source_label} - Tramo {window_index}"
+        title = f"{source_label} - Seccion {window_index}"
         if title_hint:
             title = f"{title} - {title_hint}"
 
@@ -2892,6 +2903,10 @@ def _build_document_windows(
         window_index += 1
 
     return windows
+
+
+def _has_explicit_page_markers(text: str) -> bool:
+    return "=== PAGINA " in (text or "").upper()
 
 
 def _keywords(text: str) -> set[str]:
@@ -2957,7 +2972,9 @@ def _build_chunk_prompt(nombre: str, memory_section: dict[str, str], plan_contex
         "5. Usa también criterio normativo RNE/NTE peruano: A.040 si corresponde a educación, E.020, E.030, E.050, E.060 y E.070 según aplique.\n"
         "6. Devuelve solo observaciones útiles. No incluyas puntos conformes ni texto de relleno.\n"
         "7. Si no hay incompatibilidad explícita, devuelve observaciones de revisión técnica realmente accionables.\n"
-        "8. Devuelve máximo 4 observaciones para esta sección, pero que sean específicas.\n\n"
+        "8. La descripcion debe mantener tono profesional de informe tecnico: evidencia verificable, impacto técnico y conclusión.\n"
+        "9. La recomendacion debe definir la accion correctiva o la verificacion puntual que debe ejecutar el equipo tecnico.\n"
+        "10. Devuelve máximo 4 observaciones para esta sección, pero que sean específicas.\n\n"
         "RESPUESTA SOLO EN JSON:\n"
         '{"observaciones":[{"elemento":"","titulo":"","tipo":"incompatibilidad|error|omision|advertencia|revision","severidad":"critico|alta|media|baja","ubicacion":"","memoria_calculo":"","plano_cad":"","estado":"NO CONFORME|OBSERVACION","descripcion":"","recomendacion":""}]}'
     )
@@ -3231,17 +3248,185 @@ def _normalize_observation_state(value: str, normalized_type: str) -> str:
     return "OBSERVACION" if normalized_type in {"revision", "advertencia", "observacion"} else "NO CONFORME"
 
 
+def _ensure_sentence(text: str) -> str:
+    cleaned = " ".join(repair_text(text or "").split()).strip()
+    if not cleaned:
+        return ""
+    if cleaned[-1] not in ".:;!?":
+        cleaned += "."
+    return cleaned
+
+
+def _is_generic_observation_title(title: str) -> bool:
+    normalized = _normalize_search_token(title or "")
+    if not normalized:
+        return True
+    generic_patterns = (
+        "OBSERVACION",
+        "REVISION DE",
+        "REVISION TECNICA",
+        "COMPARACION DE ELEMENTOS",
+        "COMPARACIÓN DE ELEMENTOS",
+        "HALLAZGO",
+        "DETALLE",
+    )
+    return normalized in {"REVISION", "OBS", "OBSERVACION TECNICA"} or any(
+        pattern in normalized for pattern in generic_patterns
+    )
+
+
+def _infer_observation_focus(obs: dict[str, Any]) -> str:
+    normalized = _normalize_search_token(
+        " ".join(
+            [
+                str(obs.get("titulo_ia") or ""),
+                str(obs.get("resumen_ia") or ""),
+                str(obs.get("memoria_calculo") or ""),
+                str(obs.get("plano_cad") or ""),
+                str(obs.get("ubicacion") or ""),
+            ]
+        )
+    )
+    normalized_type = str(obs.get("tipo") or "").lower().strip()
+    if normalized_type == "omision" or any(token in normalized for token in ["NO APARECE", "AUSENTE", "FALTA", "OMISION"]):
+        return "definicion documental"
+    if any(token in normalized for token in ["ACERO", "ESTRIB", "Ø", "FY", "ARMADO"]):
+        return "armado y acero"
+    if any(token in normalized for token in ["EJE", "CORTE", "NIVEL", "UBICACION", "LAMINA"]):
+        return "ubicacion y referencia"
+    if any(token in normalized for token in ["SECCION", "DIMENSION", "PERALTE", "ANCHO", "25X", "30X"]):
+        return "seccion y dimensiones"
+    if any(token in normalized for token in ["CARGA", "MOMENTO", "CORTE", "SISMO", "RNE", "NTE"]):
+        return "criterio de diseño"
+    return "definicion tecnica"
+
+
+def _professionalize_observation_title(obs: dict[str, Any]) -> str:
+    current = _ensure_sentence(str(obs.get("titulo_ia") or "")).rstrip(".")
+    if current and not _is_generic_observation_title(current):
+        return current
+    element = str(obs.get("elemento") or "elemento estructural").strip() or "elemento estructural"
+    focus = _infer_observation_focus(obs)
+    normalized_type = str(obs.get("tipo") or "observacion").lower().strip()
+    if normalized_type == "omision":
+        return f"Omisión de {focus} del elemento {element}"
+    if normalized_type in {"incompatibilidad", "error"}:
+        return f"Incompatibilidad de {focus} del elemento {element}"
+    if normalized_type == "advertencia":
+        return f"Advertencia sobre {focus} del elemento {element}"
+    if normalized_type == "revision":
+        return f"Verificación de {focus} del elemento {element}"
+    return f"Observación técnica sobre {focus} del elemento {element}"
+
+
+def _technical_scope_phrase(obs: dict[str, Any]) -> str:
+    if str(obs.get("plano_cad") or "").strip():
+        return "la compatibilidad entre memoria y plano"
+    return "la consistencia interna del documento"
+
+
+def _build_professional_analysis(obs: dict[str, Any]) -> str:
+    element = str(obs.get("elemento") or "Elemento no identificado").strip() or "Elemento no identificado"
+    location = str(obs.get("ubicacion") or "ubicacion no precisada").strip() or "ubicacion no precisada"
+    memory = _ensure_sentence(str(obs.get("memoria_calculo") or "")).rstrip(".")
+    plan = _ensure_sentence(str(obs.get("plano_cad") or "")).rstrip(".")
+    current = _ensure_sentence(str(obs.get("resumen_ia") or ""))
+    normalized_type = str(obs.get("tipo") or "observacion").lower().strip()
+
+    sentences: list[str] = []
+    if memory and plan:
+        sentences.append(
+            f"Comprobacion tecnica: para {element} en {location}, la memoria consigna {memory}; el plano consigna {plan}."
+        )
+    elif memory:
+        sentences.append(
+            f"Comprobacion tecnica: para {element} en {location}, el documento revisado consigna {memory}."
+        )
+    elif plan:
+        sentences.append(
+            f"Comprobacion tecnica: para {element} en {location}, la fuente grafica revisada consigna {plan}."
+        )
+
+    current_normalized = _normalize_search_token(current)
+    if current and len(current) >= 80 and current_normalized not in {
+        "DETALLE.",
+        "CORREGIR.",
+        "REVISAR.",
+        "TEXTO GENERICO.",
+        "TEXTO CON EVIDENCIA PARCIAL.",
+    }:
+        sentences.append(current)
+
+    if normalized_type == "omision":
+        sentences.append(
+            f"La omision detectada compromete {_technical_scope_phrase(obs)} y deja al elemento sin trazabilidad documental suficiente para verificacion, metrados o ejecucion."
+        )
+    elif normalized_type in {"incompatibilidad", "error"}:
+        sentences.append(
+            f"La discrepancia compromete {_technical_scope_phrase(obs)} del elemento y puede trasladar errores al modelamiento, metrados, planos de obra o control de calidad si no se unifica el criterio del expediente."
+        )
+    else:
+        sentences.append(
+            f"El punto requiere cierre tecnico para asegurar {_technical_scope_phrase(obs)} y evitar interpretaciones distintas durante la revision del expediente o la ejecucion en campo."
+        )
+
+    unique_sentences: list[str] = []
+    seen = set()
+    for sentence in sentences:
+        normalized = _normalize_search_token(sentence)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        unique_sentences.append(sentence)
+    return " ".join(unique_sentences).strip()
+
+
+def _build_professional_recommendation(obs: dict[str, Any]) -> str:
+    element = str(obs.get("elemento") or "elemento estructural").strip() or "elemento estructural"
+    focus = _infer_observation_focus(obs)
+    current = _ensure_sentence(str(obs.get("recomendacion_ia") or ""))
+    normalized_type = str(obs.get("tipo") or "observacion").lower().strip()
+    has_plan = bool(str(obs.get("plano_cad") or "").strip())
+
+    if normalized_type == "omision":
+        base = (
+            f"Incorporar en el expediente la definicion faltante de {focus} para {element}, dejarla trazable en la fuente revisada y validar su consistencia con el resto de especialidades antes del cierre."
+        )
+    elif normalized_type in {"incompatibilidad", "error"}:
+        if has_plan:
+            base = (
+                f"Corregir y reemitir memoria y plano del elemento {element}, dejando consistente la {focus}, la nomenclatura, la referencia de ubicacion y el detalle de sustento en ambas fuentes; luego validar el ajuste contra el modelo estructural, metrados y criterios RNE aplicables."
+            )
+        else:
+            base = (
+                f"Unificar en el documento la {focus} del elemento {element}, actualizar todas las referencias internas asociadas y reemitir la version revisada con una sola definicion tecnica verificable."
+            )
+    else:
+        base = (
+            f"Verificar tecnicamente la {focus} del elemento {element}, cerrar el criterio documental con el especialista responsable y dejar evidencia de la validacion antes de aprobar o usar el expediente en obra."
+        )
+
+    if current and len(current) >= 40:
+        normalized_current = _normalize_search_token(current)
+        if normalized_current not in _normalize_search_token(base):
+            return f"{current} {base}".strip()
+    return base
+
+
 def _prepare_final_observations(items: list[dict]) -> list[dict]:
     cleaned = []
     seen = set()
     for obs in items:
-        titulo = (obs.get("titulo_ia") or "").strip()
-        ubicacion = (obs.get("ubicacion") or "").strip()
+        titulo = _dedupe_prose_sentences(str(obs.get("titulo_ia") or "")).strip()
+        ubicacion = _clean_observation_location_text(
+            str(obs.get("ubicacion") or ""),
+            page_reference=str(obs.get("pagina_referencia") or ""),
+        )
         elemento = _normalize_element_label((obs.get("elemento") or "").strip())
         has_exact_plan_match = bool(obs.get("_has_exact_plan_match"))
         normalized_type = _normalize_observation_type(str(obs.get("tipo") or ""), has_exact_plan_match)
         estado = _normalize_observation_state(str(obs.get("estado") or obs.get("estado_obs") or ""), normalized_type)
-        resumen = (obs.get("resumen_ia") or "").strip()
+        resumen = _dedupe_prose_sentences(str(obs.get("resumen_ia") or "")).strip()
         if titulo.lower() == "analisis ia (texto libre)":
             continue
         if estado == "CONFORME":
@@ -3251,6 +3436,13 @@ def _prepare_final_observations(items: list[dict]) -> list[dict]:
         obs["elemento"] = elemento
         obs["tipo"] = normalized_type
         obs["estado"] = estado
+        obs["ubicacion"] = ubicacion
+        obs["memoria_calculo"] = _clean_observation_value_text(str(obs.get("memoria_calculo") or ""))
+        obs["plano_cad"] = _clean_observation_value_text(str(obs.get("plano_cad") or ""))
+        obs["_comment_evidence_lines"] = _merge_evidence_lines(list(obs.get("_comment_evidence_lines") or []))
+        obs["resumen_ia"] = resumen
+        obs["recomendacion_ia"] = _dedupe_prose_sentences(str(obs.get("recomendacion_ia") or ""))
+        obs["titulo_ia"] = _professionalize_observation_title(obs)
         if normalized_type == "revision" and (obs.get("severidad") or "").strip().lower() in {"alta", "critico"}:
             obs["severidad"] = "media"
         if not _is_technical_observation(obs):
@@ -3259,8 +3451,8 @@ def _prepare_final_observations(items: list[dict]) -> list[dict]:
         if key in seen:
             continue
         seen.add(key)
-        if not resumen:
-            obs["resumen_ia"] = "Se identificó una diferencia o punto de revisión entre los documentos analizados."
+        obs["resumen_ia"] = _build_professional_analysis(obs)
+        obs["recomendacion_ia"] = _build_professional_recommendation(obs)
         cleaned.append(obs)
     return cleaned
 
@@ -3438,7 +3630,11 @@ def _summarize_document_understanding(text: str, source_label: str) -> str:
         return "sin contenido útil"
 
     if source_label.upper().startswith("MEMORIA"):
-        sections = _build_document_windows(text, source_label, target_chars=2400)
+        raw_sections = _split_text_sections(text, source_label, target_chars=1800)
+        if _has_explicit_page_markers(text):
+            sections = raw_sections
+        else:
+            sections = _build_document_windows(text, source_label, target_chars=2400)
     else:
         sections = _split_text_sections(text, source_label, target_chars=1800)
     if source_label.upper().startswith("MEMORIA"):
@@ -3489,15 +3685,8 @@ def _inject_single_document_context(
     reference_hint = ""
     evidence_lines: list[str] = []
     if section:
-        title = (section.get("title") or source_label).strip()
         content_lines = [line.strip() for line in str(section.get("content") or "").splitlines() if line.strip()]
-        page_match = re.search(r"\bPAGINA\s+(\d+)\b", _normalize_search_token(f"{title}\n{section.get('content') or ''}"))
-        reference_parts = []
-        if page_match:
-            reference_parts.append(f"Pagina {page_match.group(1)}")
-        if title:
-            reference_parts.append(title)
-        reference_hint = " / ".join(reference_parts[:2]) or title or source_label
+        reference_hint = _build_section_reference_hint(section, source_label)
         evidence_lines = [
             f"{reference_hint}: {line[:180]}"
             for line in content_lines[:3]
@@ -3518,6 +3707,576 @@ def _inject_single_document_context(
             if not (item.get("plano_cad") or "").strip() and section:
                 item["plano_cad"] = section.get("title", source_label)
     return items
+
+
+def _extract_page_numbers(text: str) -> list[int]:
+    pages: list[int] = []
+    seen = set()
+    for match in re.finditer(r"\bPAGINA\s+(\d+)\b", _normalize_search_token(text or "")):
+        page_number = int(match.group(1))
+        if page_number in seen:
+            continue
+        seen.add(page_number)
+        pages.append(page_number)
+    return pages
+
+
+def _build_section_reference_hint(section: dict[str, str], source_label: str) -> str:
+    title = repair_text(section.get("title") or source_label).strip().strip("= ").strip()
+    content = str(section.get("content") or "")
+    page_numbers = _extract_page_numbers(f"{title}\n{content}")
+    if page_numbers:
+        if len(page_numbers) == 1:
+            return f"Pagina {page_numbers[0]}"
+        return f"Paginas {page_numbers[0]}-{page_numbers[-1]}"
+
+    cleaned_title = title
+    source_variants = [source_label.strip(), source_label.split(":", 1)[0].strip()]
+    for variant in source_variants:
+        if variant:
+            cleaned_title = re.sub(rf"^{re.escape(variant)}\s*[-:/]*\s*", "", cleaned_title, flags=re.IGNORECASE)
+    cleaned_title = re.sub(r"^(TRAMO|SECCION|SECCIÓN)\s+\d+\s*[-:/]*\s*", "", cleaned_title, flags=re.IGNORECASE)
+    cleaned_title = cleaned_title.strip(" -:/")
+    if cleaned_title and _normalize_search_token(cleaned_title) not in {
+        _normalize_search_token(source_label),
+        _normalize_search_token(source_label.split(":", 1)[0]),
+        "MEMORIA",
+        "PLANO",
+    }:
+        return cleaned_title
+    source_kind = source_label.split(":", 1)[0].strip() or "Documento"
+    return f"Seccion de {source_kind.lower()}"
+
+
+def _dedupe_prose_sentences(text: str) -> str:
+    cleaned = repair_text(text or "").replace("\r", " ").replace("\n", " ").strip()
+    if not cleaned:
+        return ""
+
+    chunks = [part.strip() for part in re.split(r"(?<=[.!?])\s+", cleaned) if part.strip()]
+    if not chunks:
+        chunks = [cleaned]
+
+    unique_chunks: list[str] = []
+    seen = set()
+    for chunk in chunks:
+        normalized = _normalize_search_token(chunk)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        unique_chunks.append(chunk)
+    return " ".join(unique_chunks).strip()
+
+
+def _clean_observation_value_text(value: str) -> str:
+    raw = repair_text(value or "").replace("\r", "\n")
+    if not raw.strip():
+        return ""
+
+    parts: list[str] = []
+    seen = set()
+    for part in re.split(r"(?:\n+|\s*\|\s*|\s*;\s*)", raw):
+        cleaned = " ".join(part.split()).strip(" -.,;:/")
+        if not cleaned:
+            continue
+        normalized = _normalize_search_token(cleaned)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        parts.append(cleaned)
+    return " | ".join(parts[:6])
+
+
+def _page_reference_text(page_numbers: list[int]) -> str:
+    if not page_numbers:
+        return ""
+    if len(page_numbers) == 1:
+        return f"Pagina {page_numbers[0]}"
+    return f"Paginas {page_numbers[0]}-{page_numbers[-1]}"
+
+
+def _extract_reference_tokens(text: str) -> list[str]:
+    normalized = _normalize_search_token(text or "")
+    if not normalized:
+        return []
+    tokens: list[str] = []
+    seen = set()
+    for token in re.findall(r"\b(?:FIGURA|TABLA)\s+N(?:\W+)?\s*\d+\b", normalized):
+        cleaned = " ".join(token.split())
+        if cleaned not in seen:
+            seen.add(cleaned)
+            tokens.append(cleaned)
+    return tokens
+
+
+def _extract_trailing_index_page(line: str) -> int | None:
+    normalized = _normalize_search_token(line or "")
+    if not normalized:
+        return None
+    if not re.match(r"^(FIGURA|TABLA)\s+N(?:\W+)?\s*\d+", normalized):
+        return None
+    match = re.search(r"(\d{1,3})\s*$", normalized)
+    if not match:
+        return None
+    page_number = int(match.group(1))
+    return page_number if 0 < page_number <= 500 else None
+
+
+def _infer_page_reference_from_text(
+    observation: dict[str, Any],
+    source_text: str,
+    reading_evidence: dict[str, Any] | None = None,
+) -> str:
+    reference_tokens = _extract_reference_tokens(
+        "\n".join(
+            [
+                str(observation.get("ubicacion") or ""),
+                str(observation.get("titulo_ia") or observation.get("titulo") or ""),
+                str(observation.get("memoria_calculo") or ""),
+            ]
+        )
+    )
+    markers = _build_review_markers(observation)
+    section_markers = _build_review_section_markers(observation)
+    exact_element_markers = [
+        token
+        for token in re.findall(
+            r"\b(?:VP|VS|VT|VM|VE|VR|VG|V|COL|CT|C|ZC|PE|PL)-?[A-Z0-9]{1,4}(?:-[A-Z0-9]{1,4})?\b",
+            _normalize_search_token(str(observation.get("elemento") or "")),
+        )
+        if token
+    ]
+
+    candidate_pages: list[tuple[int, int]] = []
+    seen_pages = set()
+
+    def consider_line(raw_line: str) -> None:
+        line = " ".join(repair_text(raw_line or "").split()).strip()
+        if not line:
+            return
+        normalized = _normalize_search_token(line)
+        if not normalized:
+            return
+
+        direct_pages = _extract_page_numbers(line)
+        trailing_page = _extract_trailing_index_page(line)
+        pages = direct_pages[:] if direct_pages else []
+        if trailing_page and trailing_page not in pages:
+            pages.append(trailing_page)
+        if not pages:
+            return
+
+        score = 0
+        score += sum(20 for token in reference_tokens if token and token in normalized)
+        score += sum(12 for token in exact_element_markers if token and token in normalized)
+        score += sum(5 for token in markers if token and token in normalized)
+        score += sum(4 for token in section_markers if token and token in normalized)
+        if trailing_page:
+            score += 6
+        if score <= 0:
+            return
+
+        for page in pages:
+            if page in seen_pages:
+                continue
+            seen_pages.add(page)
+            candidate_pages.append((score, page))
+
+    for raw_line in (source_text or "").splitlines():
+        consider_line(raw_line)
+
+    for clip in list((reading_evidence or {}).get("snippets") or []):
+        consider_line(str(clip.get("source") or ""))
+        for fragment in str(clip.get("text") or "").split("|"):
+            consider_line(fragment)
+
+    if not candidate_pages:
+        return ""
+
+    candidate_pages.sort(key=lambda item: (-item[0], item[1]))
+    top_score = candidate_pages[0][0]
+    selected_pages = sorted({page for score, page in candidate_pages if score >= max(8, top_score - 4)})
+    return _page_reference_text(selected_pages[:2])
+
+
+def _clean_observation_location_text(
+    value: str,
+    *,
+    page_reference: str = "",
+    section_reference: str = "",
+) -> str:
+    raw = repair_text(value or "").replace("\r", "\n").strip()
+    page_numbers = _extract_page_numbers("\n".join([raw, page_reference, section_reference]))
+    page_text = _page_reference_text(page_numbers) or page_reference.strip()
+
+    generic_tokens = {
+        "MEMORIA",
+        "PLANO",
+        "DOCUMENTOS ANALIZADOS",
+        "SECCION DE MEMORIA",
+        "SECCION DE PLANO",
+        "SECCION DE DOCUMENTO",
+        "UBICACION NO PRECISADA",
+        "SIN UBICACION",
+    }
+    noisy_tokens = {
+        "FUENTE",
+        "LIBRO DE DISENO OTAZZI",
+        "LIBRO DE DISEÑO OTAZZI",
+        "OTAZZI",
+    }
+
+    parts: list[str] = []
+    seen = set()
+    for fragment in re.split(r"(?:\n+|\s*/\s*|\s+\|\s+|\s*;\s*)", raw):
+        cleaned = " ".join(fragment.split()).strip(" -.,;:/|")
+        if not cleaned:
+            continue
+        if not re.search(r"[A-Za-z0-9]", cleaned):
+            continue
+        normalized = _normalize_search_token(cleaned)
+        if not normalized or normalized in seen:
+            continue
+        if normalized in generic_tokens and page_text:
+            continue
+        if any(token in normalized for token in noisy_tokens):
+            continue
+        if normalized == _normalize_search_token(page_text):
+            continue
+        seen.add(normalized)
+        parts.append(cleaned)
+
+    section_clean = " ".join(repair_text(section_reference or "").split()).strip(" -.,;:/")
+    section_normalized = _normalize_search_token(section_clean)
+    if (
+        section_clean
+        and section_normalized
+        and section_normalized not in seen
+        and section_normalized not in generic_tokens
+        and section_normalized != _normalize_search_token(page_text)
+    ):
+        parts.append(section_clean)
+
+    if page_text:
+        if parts:
+            return f"{page_text} / {' / '.join(parts[:2])}"
+        return page_text
+    if parts:
+        return " / ".join(parts[:3])
+    if section_clean:
+        return section_clean
+    return "Ubicacion por verificar"
+
+
+def _section_match_score(section: dict[str, Any], observation: dict[str, Any]) -> int:
+    title = str(section.get("title") or "")
+    content = str(section.get("content") or "")
+    normalized_title = _normalize_search_token(title)
+    normalized_content = _normalize_search_token(content)
+    combined = f"{normalized_title}\n{normalized_content}"
+    markers = _build_review_markers(observation)
+    section_markers = _build_review_section_markers(observation)
+    if not markers and not section_markers:
+        return 0
+
+    exact_element_markers = [
+        token
+        for token in re.findall(
+            r"\b(?:VP|VS|VT|VM|VE|VR|VG|V|COL|CT|C|ZC|PE|PL)-?[A-Z0-9]{1,4}(?:-[A-Z0-9]{1,4})?\b",
+            _normalize_search_token(str(observation.get("elemento") or "")),
+        )
+        if token
+    ]
+    score = 0
+    score += sum(20 for marker in exact_element_markers if marker in combined)
+    score += sum(8 for marker in section_markers if marker and marker in normalized_title)
+    score += sum(5 for marker in section_markers if marker and marker in combined)
+    score += sum(6 for marker in markers if marker and marker in combined)
+    if _extract_page_numbers(f"{title}\n{content}"):
+        score += 3
+    return score
+
+
+def _match_observation_to_section(observation: dict[str, Any], sections: list[dict[str, Any]]) -> dict[str, Any] | None:
+    best_section = None
+    best_score = 0
+    for section in sections:
+        score = _section_match_score(section, observation)
+        if score > best_score:
+            best_score = score
+            best_section = section
+    return best_section if best_score >= 12 else None
+
+
+def _build_evidence_lines_from_section(
+    observation: dict[str, Any],
+    section: dict[str, Any],
+    source_label: str,
+    *,
+    max_lines: int = 3,
+) -> list[str]:
+    markers = _build_review_markers(observation)
+    if not markers:
+        return []
+
+    exact_element_markers = [
+        token
+        for token in re.findall(
+            r"\b(?:VP|VS|VT|VM|VE|VR|VG|V|COL|CT|C|ZC|PE|PL)-?[A-Z0-9]{1,4}(?:-[A-Z0-9]{1,4})?\b",
+            _normalize_search_token(str(observation.get("elemento") or "")),
+        )
+        if token
+    ]
+    lines = [line.strip() for line in str(section.get("content") or "").splitlines() if line.strip()]
+    page_hint = _build_section_reference_hint(section, source_label)
+    scored_lines: list[tuple[int, str]] = []
+    for line in lines:
+        if _paragraph_looks_like_index_entry(line):
+            continue
+        normalized = _normalize_search_token(line)
+        if not normalized:
+            continue
+        score = sum(12 for marker in exact_element_markers if marker in normalized)
+        score += sum(5 for marker in markers if marker and marker in normalized)
+        if score <= 0:
+            continue
+        scored_lines.append((score, line))
+
+    scored_lines.sort(key=lambda item: item[0], reverse=True)
+    evidence_lines: list[str] = []
+    seen = set()
+    for _, line in scored_lines:
+        compact = " ".join(repair_text(line).split()).strip()
+        if not compact:
+            continue
+        normalized = _normalize_search_token(compact)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        if page_hint:
+            evidence_lines.append(f"{page_hint}: {compact[:180]}")
+        else:
+            evidence_lines.append(compact[:180])
+        if len(evidence_lines) >= max_lines:
+            break
+    return evidence_lines
+
+
+def _merge_evidence_lines(*groups: list[str], limit: int = 6) -> list[str]:
+    merged: list[str] = []
+    seen = set()
+    for group in groups:
+        for item in group or []:
+            cleaned = " ".join(repair_text(str(item or "")).split()).strip()
+            if not cleaned:
+                continue
+            normalized = _normalize_search_token(cleaned)
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            merged.append(cleaned)
+            if len(merged) >= limit:
+                return merged
+    return merged
+
+
+def _enrich_single_document_observations(
+    observations: list[dict[str, Any]],
+    sections: list[dict[str, Any]],
+    source_label: str,
+    source_text: str = "",
+    reading_evidence: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    enriched: list[dict[str, Any]] = []
+    for observation in observations:
+        item = dict(observation)
+        matched_section = _match_observation_to_section(item, sections)
+        section_hint = _build_section_reference_hint(matched_section, source_label) if matched_section else ""
+        page_reference = _page_reference_text(
+            _extract_page_numbers(
+                "\n".join(
+                    [
+                        str(item.get("ubicacion") or ""),
+                        str(item.get("memoria_calculo") or ""),
+                        str(item.get("plano_cad") or ""),
+                        "\n".join(str(value) for value in (item.get("_comment_evidence_lines") or [])),
+                        section_hint,
+                    ]
+                )
+            )
+        )
+        if not page_reference:
+            page_reference = _infer_page_reference_from_text(item, source_text, reading_evidence)
+        item["pagina_referencia"] = page_reference
+        item["ubicacion"] = _clean_observation_location_text(
+            str(item.get("ubicacion") or ""),
+            page_reference=page_reference,
+            section_reference=section_hint,
+        )
+        item["memoria_calculo"] = _clean_observation_value_text(str(item.get("memoria_calculo") or ""))
+        item["plano_cad"] = _clean_observation_value_text(str(item.get("plano_cad") or ""))
+        item["resumen_ia"] = _dedupe_prose_sentences(str(item.get("resumen_ia") or ""))
+        item["recomendacion_ia"] = _dedupe_prose_sentences(str(item.get("recomendacion_ia") or ""))
+
+        section_evidence = (
+            _build_evidence_lines_from_section(item, matched_section, source_label)
+            if matched_section is not None
+            else []
+        )
+        item["_comment_evidence_lines"] = _merge_evidence_lines(
+            list(item.get("_comment_evidence_lines") or []),
+            section_evidence,
+        )
+        enriched.append(item)
+    return enriched
+
+
+def _load_reference_font(size: int, *, bold: bool = False):
+    try:
+        from PIL import ImageFont  # type: ignore[import-untyped]
+    except Exception:
+        return None
+
+    candidates = [
+        "arialbd.ttf" if bold else "arial.ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+    ]
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size=size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _render_observation_reference_card(
+    observation: dict[str, Any],
+    output_path: Path,
+    source_label: str,
+) -> bool:
+    try:
+        from PIL import Image, ImageDraw  # type: ignore[import-untyped]
+    except Exception:
+        return False
+
+    title_font = _load_reference_font(28, bold=True)
+    body_font = _load_reference_font(20, bold=False)
+    small_font = _load_reference_font(18, bold=False)
+    if title_font is None or body_font is None or small_font is None:
+        return False
+
+    title = repair_text(observation.get("titulo_ia") or observation.get("titulo") or "Observacion tecnica").strip()
+    element = repair_text(observation.get("elemento") or "Elemento no identificado").strip()
+    location = repair_text(observation.get("ubicacion") or observation.get("pagina_referencia") or "Ubicacion por verificar").strip()
+    evidence_lines = [repair_text(str(item)).strip() for item in list(observation.get("_comment_evidence_lines") or []) if str(item).strip()]
+    if not evidence_lines:
+        fallback_value = repair_text(observation.get("memoria_calculo") or observation.get("plano_cad") or "").strip()
+        if fallback_value:
+            evidence_lines = [fallback_value]
+
+    card_lines = [
+        f"Documento: {source_label}",
+        f"Elemento: {element or 'No identificado'}",
+        f"Referencia: {location or 'Ubicacion por verificar'}",
+    ]
+    if evidence_lines:
+        card_lines.append("Sustento identificado:")
+        card_lines.extend(f"- {line}" for line in evidence_lines[:3])
+
+    wrap_width = 88
+    wrapped_lines: list[tuple[str, Any]] = []
+    for line in card_lines:
+        font = body_font if not line.startswith("- ") else small_font
+        wrapped = textwrap.wrap(line, width=wrap_width) or [line]
+        for chunk in wrapped:
+            wrapped_lines.append((chunk, font))
+
+    width = 1480
+    margin = 52
+    line_height = 32
+    height = max(420, 170 + (len(wrapped_lines) * line_height))
+
+    image = Image.new("RGB", (width, height), color=(248, 250, 252))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((20, 20, width - 20, height - 20), radius=18, outline=(203, 213, 225), width=2, fill=(255, 255, 255))
+    draw.rectangle((20, 20, width - 20, 92), fill=(31, 57, 100))
+    draw.text((margin, 38), title[:92], fill=(255, 255, 255), font=title_font)
+
+    y = 118
+    for text_line, font in wrapped_lines:
+        draw.text((margin, y), text_line, fill=(15, 23, 42), font=font)
+        y += line_height
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output_path)
+    return True
+
+
+def _render_observation_page_reference(
+    source_path: Path | None,
+    page_number: int,
+    output_path: Path,
+) -> bool:
+    if source_path is None or page_number <= 0 or not source_path.exists():
+        return False
+
+    suffix = source_path.suffix.lower()
+    if suffix == ".pdf":
+        return _render_pdf_page_to_image(source_path, output_path, page_number=page_number - 1)
+    if suffix in {".doc", ".docx"}:
+        pdf_path = _export_word_to_format_via_office(source_path, 17, f"{source_path.stem}_page_{page_number}.pdf")
+        if pdf_path:
+            return _render_pdf_page_to_image(pdf_path, output_path, page_number=page_number - 1)
+    return False
+
+
+def generate_observation_visual_evidences(
+    source_path: Path | None,
+    observations: list[dict[str, Any]],
+    output_dir: Path,
+    source_label: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    enriched: list[dict[str, Any]] = []
+    evidences: list[dict[str, str]] = []
+
+    for index, observation in enumerate(observations, start=1):
+        item = dict(observation)
+        page_numbers = _extract_page_numbers(
+            "\n".join(
+                [
+                    str(item.get("pagina_referencia") or ""),
+                    str(item.get("ubicacion") or ""),
+                    "\n".join(str(value) for value in (item.get("_comment_evidence_lines") or [])),
+                ]
+            )
+        )
+        page_number = page_numbers[0] if page_numbers else 0
+        file_name = f"obs_{index:02d}_pagina_{page_number or 'ref'}.png"
+        output_path = output_dir / file_name
+        rendered = _render_observation_page_reference(source_path, page_number, output_path)
+        evidence_kind = "page_capture" if rendered else ""
+        if not rendered:
+            rendered = _render_observation_reference_card(item, output_path, source_label)
+            if rendered:
+                evidence_kind = "reference_card"
+        if rendered and output_path.exists():
+            label_page = f"Pagina {page_number}" if page_number > 0 else "Referencia visual"
+            label = f"Observacion {index:02d} - {label_page}"
+            item["_visual_evidence_path"] = str(output_path)
+            item["_visual_evidence_label"] = label
+            item["_visual_evidence_kind"] = evidence_kind or "reference_card"
+            evidences.append(
+                {
+                    "label": label,
+                    "path": str(output_path),
+                    "evidence_kind": item["_visual_evidence_kind"],
+                    "kind": "review_observation",
+                    "source": source_path.name if source_path is not None else source_label,
+                }
+            )
+        enriched.append(item)
+
+    return enriched, evidences
 
 
 def _build_single_document_review_prompt(nombre: str, source_label: str, section: dict[str, str]) -> str:
@@ -3545,11 +4304,14 @@ def _build_single_document_review_prompt(nombre: str, source_label: str, section
         "7. No repitas la misma incompatibilidad con distinto titulo. Cada observacion debe atacar un problema tecnico distinto.\n"
         "8. No reportes ortografia, estilo, portada, cabeceras, numeracion de figuras, titulos, presentacion ni comentarios editoriales.\n"
         "9. El titulo debe ser especifico y tecnico; evita frases vagas como 'Falta de claridad' o 'Falta de verificacion'.\n"
-        "10. La descripcion debe sonar como reporte tecnico breve: evidencia, contraste y conclusion.\n"
-        "11. La recomendacion debe indicar una correccion requerida o una verificacion puntual.\n\n"
-        "12. En 'ubicacion' debes citar la referencia mas clara posible: pagina, tramo, seccion, encabezado o fuente interna del mismo documento.\n"
+        "10. La descripcion debe sonar como reporte tecnico profesional: evidencia puntual, impacto tecnico y conclusion verificable.\n"
+        "11. La recomendacion debe indicar una correccion requerida o una verificacion puntual con lenguaje de informe de ingenieria.\n\n"
+        "12. En 'ubicacion' debes citar la referencia mas clara posible: pagina, seccion, encabezado o fuente interna del mismo documento.\n"
         "13. En 'memoria_calculo' cita el valor o texto exacto relevante del documento.\n"
-        "14. Si estas revisando MEMORIA, deja 'plano_cad' vacio.\n\n"
+        "14. Si estas revisando MEMORIA, deja 'plano_cad' vacio.\n"
+        "15. No atribuyas dimensiones, secciones, aceros o valores de un elemento a otro solo por estar en la misma pagina, seccion o tabla.\n"
+        "16. Si una dimension pertenece a VC/VP/VS/VB u otro elemento vecino, no la uses para ZC, zapatas, placas o elementos distintos.\n"
+        "17. Si no hay evidencia textual directa del mismo elemento con ese valor, no declares incompatibilidad; marca revision o no reportes el hallazgo.\n\n"
         "RESPUESTA SOLO EN JSON:\n"
         '{"observaciones":[{"elemento":"","titulo":"","tipo":"error|omision|advertencia|revision","severidad":"alta|media|baja","ubicacion":"","memoria_calculo":"","plano_cad":"","estado":"NO CONFORME|OBSERVACION","descripcion":"","recomendacion":""}]}'
     )
@@ -3590,11 +4352,13 @@ def _build_single_document_second_pass_prompt(
         "7. No repitas la misma incompatibilidad con distinto titulo ni cambies solo la redaccion.\n"
         "8. No reportes ortografia, estilo, numeracion de figuras, cabeceras, portadas ni problemas editoriales.\n"
         "9. El titulo de cada hallazgo debe nombrar el problema tecnico real, no usar frases vacias.\n"
-        "10. La descripcion debe parecer un reporte tecnico breve: evidencia, contraste y conclusion.\n"
-        "11. La recomendacion debe indicar la accion concreta a ejecutar.\n\n"
-        "12. En 'ubicacion' debes citar pagina, tramo, seccion o encabezado concreto del mismo documento.\n"
+        "10. La descripcion debe parecer un reporte tecnico profesional: evidencia, impacto tecnico y conclusion verificable.\n"
+        "11. La recomendacion debe indicar la accion concreta a ejecutar con lenguaje de informe de ingenieria.\n\n"
+        "12. En 'ubicacion' debes citar pagina, seccion o encabezado concreto del mismo documento.\n"
         "13. En 'memoria_calculo' cita valores o frases exactas que sustenten la observacion.\n"
-        "14. Si el documento revisado es MEMORIA, deja 'plano_cad' vacio.\n\n"
+        "14. Si el documento revisado es MEMORIA, deja 'plano_cad' vacio.\n"
+        "15. No mezcles elementos vecinos dentro de una misma tabla o figura: un valor de VC/VP/VS/VB no pertenece automaticamente a ZC ni a otro elemento distinto.\n"
+        "16. Conserva solo incompatibilidades donde el mismo elemento este ligado directamente al valor observado dentro del texto fuente.\n\n"
         "RESPUESTA SOLO EN JSON:\n"
         '{"observaciones":[{"elemento":"","titulo":"","tipo":"error|omision|advertencia|revision","severidad":"alta|media|baja","ubicacion":"","memoria_calculo":"","plano_cad":"","estado":"NO CONFORME|OBSERVACION","descripcion":"","recomendacion":""}]}'
     )
@@ -3609,7 +4373,7 @@ def _build_single_document_fallback_observations(
     source_kind = "memoria" if source_label.upper().startswith("MEMORIA") else "plano"
 
     for section in sections:
-        title = section.get("title", source_label)
+        title = _build_section_reference_hint(section, source_label)
         values = _get_element_value_tokens(section, limit=3)
         for element in _get_section_elements(section, limit=4):
             normalized = _normalize_search_token(element)
@@ -3663,7 +4427,7 @@ def _build_memory_internal_consistency_observations(
     element_records: dict[str, dict[str, Any]] = {}
 
     for section in sections:
-        section_title = section.get("title", "MEMORIA")
+        section_title = _build_section_reference_hint(section, "MEMORIA")
         elements = _get_section_elements(section, limit=8)
 
         for element in elements:
@@ -3679,25 +4443,20 @@ def _build_memory_internal_consistency_observations(
                     "occurrences": [],
                 },
             )
-            if precise_mentions:
-                precise_dimensions = _unique_preserving_order(
-                    [dim for item in precise_mentions for dim in item.get("dimensions", []) if dim]
-                )
-                occurrence = {
-                    "section": section_title,
-                    "excerpt": " | ".join(item.get("line", "") for item in precise_mentions[:2]),
-                    "dimensions": precise_dimensions or _unique_preserving_order(
-                        [dim for dim in (section.get("inventory", {}) or {}).get("dimensiones", []) if dim]
-                    ),
-                }
-            else:
-                occurrence = {
-                    "section": section_title,
-                    "excerpt": str(section.get("content") or "")[:240],
-                    "dimensions": _unique_preserving_order(
-                        [dim for dim in (section.get("inventory", {}) or {}).get("dimensiones", []) if dim]
-                    ),
-                }
+            if not precise_mentions:
+                continue
+
+            precise_dimensions = _unique_preserving_order(
+                [dim for item in precise_mentions for dim in item.get("dimensions", []) if dim]
+            )
+            if not precise_dimensions:
+                continue
+
+            occurrence = {
+                "section": section_title,
+                "excerpt": " | ".join(item.get("line", "") for item in precise_mentions[:2]),
+                "dimensions": precise_dimensions,
+            }
             if occurrence["dimensions"] and not any(
                 item["section"] == occurrence["section"] and item["excerpt"] == occurrence["excerpt"]
                 for item in record["occurrences"]
@@ -3769,6 +4528,17 @@ def _build_observation_report_sections(
     title = repair_text(observation.get("titulo_ia") or observation.get("titulo") or "Observacion tecnica").strip()
     element = repair_text(observation.get("elemento") or observation.get("tipo") or "Elemento no identificado").strip()
     location = repair_text(observation.get("ubicacion") or "Ubicacion no precisada").strip()
+    page_reference = repair_text(observation.get("pagina_referencia") or "").strip()
+    if not page_reference:
+        page_reference = _page_reference_text(_extract_page_numbers(location))
+    if page_reference:
+        location = re.sub(
+            r"^\s*PAGINAS?\s+\d+(?:\s*-\s*\d+)?\s*(?:/\s*)?",
+            "",
+            location,
+            flags=re.IGNORECASE,
+        ).strip()
+        location = repair_text(location).strip(" -:/") or "Ubicacion no precisada"
     status = repair_text(observation.get("estado") or observation.get("estado_obs") or "OBSERVACION").strip().upper()
     memory_text = repair_text(observation.get("memoria_calculo") or "").strip()
     plan_text = repair_text(observation.get("plano_cad") or "").strip()
@@ -3797,6 +4567,7 @@ def _build_observation_report_sections(
         "title": title,
         "element": element,
         "location": location,
+        "page_reference": page_reference,
         "status": status or "OBSERVACION",
         "memory": memory_text or "Sin dato explicito en memoria.",
         "plan": plan_text or "Sin dato explicito en plano o fuente complementaria.",
@@ -4479,7 +5250,7 @@ def generate_marked_review_docx_bytes(source_path: Path, observations: list[dict
             "estado": observation.get("estado") or observation.get("estado_obs") or "OBSERVACION",
             "memoria_calculo": observation.get("memoria_calculo") or "",
             "plano_cad": observation.get("plano_cad") or "",
-            "detalle": observation.get("resumen_ia") or "Revisar este tramo.",
+            "detalle": observation.get("resumen_ia") or "Revisar esta pagina o seccion.",
             "recomendacion": observation.get("recomendacion_ia") or "Verificar manualmente.",
             "_comment_evidence_lines": observation.get("_comment_evidence_lines") or [],
             "_comment_closing_text": observation.get("_comment_closing_text") or "",
@@ -4565,11 +5336,14 @@ def review_single_document(
 
     raw_sections = _split_text_sections(extracted_text, source_label, target_chars=1800 if modo_rapido else 2400)
     if source_label.upper().startswith("MEMORIA"):
-        sections = _build_document_windows(
-            extracted_text,
-            source_label,
-            target_chars=2400 if modo_rapido else 3000,
-        )
+        if _has_explicit_page_markers(extracted_text):
+            sections = raw_sections
+        else:
+            sections = _build_document_windows(
+                extracted_text,
+                source_label,
+                target_chars=2400 if modo_rapido else 3000,
+            )
         selected_sections = _select_relevant_memory_sections(sections, 3 if modo_rapido else 4)
     else:
         sections = raw_sections

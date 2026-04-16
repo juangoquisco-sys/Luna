@@ -16,6 +16,135 @@ def _report_hooks() -> dict[str, Any]:
     }
 
 
+def _normalize_report_scope(report_scope: str) -> str:
+    scope = str(report_scope or "compatibility").strip().lower()
+    if scope in {"memory", "plan", "compatibility"}:
+        return scope
+    return "compatibility"
+
+
+def _report_copy(report_scope: str) -> dict[str, Any]:
+    scope = _normalize_report_scope(report_scope)
+    if scope == "memory":
+        return {
+            "title": "INFORME DE REVISION DE MEMORIA",
+            "subtitle": "Observaciones Tecnicas de la Memoria de Calculo",
+            "data_rows": lambda project_name, plan_name, memory_name, analysis_started_at, model_name, observations: [
+                ("PROYECTO", project_name or "-"),
+                ("MEMORIA DE CALCULO", memory_name or "-"),
+                ("FECHA DE REVISION", (analysis_started_at or "")[:16].replace("T", " ")),
+                ("MODELO IA UTILIZADO", model_name or "auto"),
+                ("TOTAL DE OBSERVACIONES", str(len(observations))),
+            ],
+            "criterion": (
+                "revision interna de la memoria de calculo, verificando coherencia entre titulos, secciones, "
+                "dimensiones, materiales, armado, notas tecnicas y consistencia documental."
+            ),
+            "detail_intro": (
+                "Las observaciones siguientes corresponden a la revision interna de la memoria de calculo, "
+                "identificando omisiones, contradicciones y puntos de ajuste dentro del mismo documento."
+            ),
+            "reading_intro": (
+                "Los siguientes recortes fueron detectados automaticamente en la lectura tecnica. ",
+                "Sirven como respaldo directo de lo que el sistema logro abrir y extraer desde la memoria revisada.",
+            ),
+            "visual_intro": (
+                "Las siguientes referencias visuales fueron generadas automaticamente durante la revision. ",
+                "Se incluyen para ubicar mejor la pagina o el fragmento asociado a cada observacion de memoria.",
+            ),
+            "actions": lambda counts: [
+                f"Corregir con prioridad las {counts['critico'] + counts['alta']} observaciones criticas o altas antes del cierre de la revision.",
+                "Actualizar la memoria de calculo y sus notas, tablas y detalles asociados para mantener consistencia interna.",
+                "Emitir una nueva revision de la memoria con control de cambios y validacion final del especialista.",
+            ],
+            "empty_message": (
+                "No se registraron observaciones para esta revision de memoria. "
+                "Se recomienda verificar la calidad del insumo documental antes de cerrar la revision."
+            ),
+            "show_memory": True,
+            "show_plan": False,
+        }
+    if scope == "plan":
+        return {
+            "title": "INFORME DE REVISION DE PLANO",
+            "subtitle": "Observaciones Tecnicas del Plano Revisado",
+            "data_rows": lambda project_name, plan_name, memory_name, analysis_started_at, model_name, observations: [
+                ("PROYECTO", project_name or "-"),
+                ("PLANO / CAD", plan_name or "-"),
+                ("FECHA DE REVISION", (analysis_started_at or "")[:16].replace("T", " ")),
+                ("MODELO IA UTILIZADO", model_name or "auto"),
+                ("TOTAL DE OBSERVACIONES", str(len(observations))),
+            ],
+            "criterion": (
+                "revision interna del plano o archivo CAD, verificando coherencia grafica, notas, dimensiones, "
+                "rotulos, identificadores y consistencia documental del mismo insumo."
+            ),
+            "detail_intro": (
+                "Las observaciones siguientes corresponden a la revision interna del plano revisado, "
+                "identificando omisiones, contradicciones y puntos de ajuste dentro del mismo archivo."
+            ),
+            "reading_intro": (
+                "Los siguientes recortes fueron detectados automaticamente en la lectura tecnica. ",
+                "Sirven como respaldo directo de lo que el sistema logro abrir y extraer desde el plano revisado.",
+            ),
+            "visual_intro": (
+                "Las siguientes referencias visuales fueron generadas automaticamente durante la revision. ",
+                "Se incluyen para ubicar mejor el layout, pagina o fragmento asociado a cada observacion del plano.",
+            ),
+            "actions": lambda counts: [
+                f"Corregir con prioridad las {counts['critico'] + counts['alta']} observaciones criticas o altas antes del cierre de la revision.",
+                "Actualizar el plano revisado y sus notas para mantener consistencia interna del documento.",
+                "Emitir una nueva revision del plano con control de cambios y validacion final del especialista.",
+            ],
+            "empty_message": (
+                "No se registraron observaciones para esta revision de plano. "
+                "Se recomienda verificar la calidad del insumo documental antes de cerrar la revision."
+            ),
+            "show_memory": False,
+            "show_plan": True,
+        }
+    return {
+        "title": "INFORME DE COMPATIBILIZACION",
+        "subtitle": "Analisis de Interferencias y Observaciones Tecnicas",
+        "data_rows": lambda project_name, plan_name, memory_name, analysis_started_at, model_name, observations: [
+            ("PROYECTO", project_name or "-"),
+            ("PLANO / CAD", plan_name or "-"),
+            ("MEMORIA DESCRIPTIVA", memory_name or "-"),
+            ("FECHA DE ANALISIS", (analysis_started_at or "")[:16].replace("T", " ")),
+            ("MODELO IA UTILIZADO", model_name or "auto"),
+            ("TOTAL DE OBSERVACIONES", str(len(observations))),
+        ],
+        "criterion": (
+            "compatibilizacion entre memoria descriptiva/memoria de calculo y planos estructurales, "
+            "revisando geometria, armado, materiales, estados, notas tecnicas y consistencia documental."
+        ),
+        "detail_intro": (
+            "Las observaciones siguientes presentan el cruce tecnico entre la memoria y los planos, "
+            "identificando incompatibilidades, omisiones y puntos de revision que deben corregirse "
+            "antes de la aprobacion final o ejecucion en obra."
+        ),
+        "reading_intro": (
+            "Los siguientes recortes fueron detectados automaticamente en la lectura tecnica. ",
+            "Sirven como respaldo directo de lo que el sistema logro abrir y extraer desde memoria y planos antes de compatibilizar.",
+        ),
+        "visual_intro": (
+            "Las siguientes capturas fueron generadas automaticamente durante la revision. ",
+            "El modelo de AutoCAD se toma como fuente principal y los layouts se usan como apoyo visual.",
+        ),
+        "actions": lambda counts: [
+            f"Corregir con prioridad las {counts['critico'] + counts['alta']} observaciones criticas o altas antes de la aprobacion final.",
+            "Actualizar en paralelo memoria, planos y detalles constructivos para evitar inconsistencias entre especialidades.",
+            "Emitir una nueva revision del expediente con control de cambios y validacion final por el especialista estructural.",
+        ],
+        "empty_message": (
+            "No se registraron observaciones para esta sesion. "
+            "Se recomienda verificar la calidad del insumo documental antes de cerrar la revision."
+        ),
+        "show_memory": True,
+        "show_plan": True,
+    }
+
+
 def generate_report_docx_bytes(
     *,
     project_name: str,
@@ -26,6 +155,7 @@ def generate_report_docx_bytes(
     observations: list[dict[str, Any]],
     evidences: list[dict[str, str]] | None = None,
     reading_evidences: list[dict[str, Any]] | None = None,
+    report_scope: str = "compatibility",
 ) -> bytes | None:
     try:
         from docx import Document  # type: ignore[import-untyped]
@@ -37,6 +167,7 @@ def generate_report_docx_bytes(
     hooks = _report_hooks()
     build_sections = hooks["build_observation_report_sections"]
     severity_label = hooks["severity_label"]
+    copy = _report_copy(report_scope)
 
     observations = [
         obs
@@ -104,29 +235,22 @@ def generate_report_docx_bytes(
     portada.alignment = WD_ALIGN_PARAGRAPH.CENTER
     portada.add_run("\n\n")
 
-    title = doc.add_heading("INFORME DE COMPATIBILIZACION", level=0)
+    title = doc.add_heading(copy["title"], level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title.runs[0].font.color.rgb = RGBColor(0x1F, 0x39, 0x64)
 
     subtitle = doc.add_paragraph()
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = subtitle.add_run("Analisis de Interferencias y Observaciones Tecnicas")
+    run = subtitle.add_run(copy["subtitle"])
     run.font.size = Pt(14)
     run.font.bold = True
     run.font.color.rgb = RGBColor(0x2F, 0x54, 0x96)
 
     add_small_spacer(doc)
 
-    table = doc.add_table(rows=6, cols=2)
+    data_rows = copy["data_rows"](project_name, plan_name, memory_name, analysis_started_at, model_name, observations)
+    table = doc.add_table(rows=len(data_rows), cols=2)
     table.style = "Table Grid"
-    data_rows = [
-        ("PROYECTO", project_name or "-"),
-        ("PLANO / CAD", plan_name or "-"),
-        ("MEMORIA DESCRIPTIVA", memory_name or "-"),
-        ("FECHA DE ANALISIS", (analysis_started_at or "")[:16].replace("T", " ")),
-        ("MODELO IA UTILIZADO", model_name or "auto"),
-        ("TOTAL DE OBSERVACIONES", str(len(observations))),
-    ]
     for index, (label, value) in enumerate(data_rows):
         row_cells = table.rows[index].cells
         set_cell_bg(row_cells[0], "DCE6F1")
@@ -176,7 +300,7 @@ def generate_report_docx_bytes(
     summary = doc.add_paragraph()
     summary.add_run("Hallazgo principal: ").bold = True
     if not observations:
-        summary.add_run("No se registraron observaciones tecnicas filtradas para esta sesion.")
+        summary.add_run(copy["empty_message"])
     else:
         severe_count = counts["critico"] + counts["alta"]
         summary.add_run(
@@ -186,10 +310,7 @@ def generate_report_docx_bytes(
 
     scope = doc.add_paragraph()
     scope.add_run("Criterio de revision: ").bold = True
-    scope.add_run(
-        "compatibilizacion entre memoria descriptiva/memoria de calculo y planos estructurales, "
-        "revisando geometria, armado, materiales, estados, notas tecnicas y consistencia documental."
-    )
+    scope.add_run(copy["criterion"])
 
     add_small_spacer(doc)
 
@@ -215,11 +336,7 @@ def generate_report_docx_bytes(
     add_small_spacer(doc)
 
     doc.add_heading(f"3. DETALLE DE OBSERVACIONES TECNICAS ({len(observations)})", level=1)
-    doc.add_paragraph(
-        "Las observaciones siguientes presentan el cruce tecnico entre la memoria y los planos, "
-        "identificando incompatibilidades, omisiones y puntos de revision que deben corregirse "
-        "antes de la aprobacion final o ejecucion en obra."
-    )
+    doc.add_paragraph(copy["detail_intro"])
     add_small_spacer(doc)
 
     for index, obs in enumerate(observations, start=1):
@@ -250,27 +367,41 @@ def generate_report_docx_bytes(
             color=(255, 255, 255),
         )
 
-        info_tbl = doc.add_table(rows=2, cols=2)
+        info_tbl = doc.add_table(rows=3, cols=2)
         info_tbl.style = "Table Grid"
         for row in info_tbl.rows:
             for cell in row.cells:
                 set_cell_bg(cell, "EBF3FB")
         write_cell(info_tbl.rows[0].cells[0], f"Elemento: {clean_text(sections['element'])}", bold=True, size=9)
-        write_cell(info_tbl.rows[0].cells[1], f"Ubicacion: {clean_text(sections['location'])}", bold=True, size=9)
-        write_cell(info_tbl.rows[1].cells[0], f"Tipo: {clean_text(str(obs.get('tipo') or 'revision'))}", bold=True, size=9)
+        write_cell(
+            info_tbl.rows[0].cells[1],
+            f"Pagina de referencia: {clean_text(sections.get('page_reference') or 'No identificada')}",
+            bold=True,
+            size=9,
+        )
+        write_cell(info_tbl.rows[1].cells[0], f"Ubicacion: {clean_text(sections['location'])}", bold=True, size=9)
         write_cell(info_tbl.rows[1].cells[1], f"Estado: {clean_text(sections['status'])}", bold=True, size=9)
+        write_cell(info_tbl.rows[2].cells[0], f"Tipo: {clean_text(str(obs.get('tipo') or 'revision'))}", bold=True, size=9)
+        write_cell(
+            info_tbl.rows[2].cells[1],
+            f"Donde revisar: {clean_text(sections['location'], 'el fragmento indicado')}",
+            bold=True,
+            size=9,
+        )
 
-        mem_p = doc.add_paragraph()
-        run = mem_p.add_run("Memoria de Calculo: ")
-        run.bold = True
-        run.font.size = Pt(9)
-        mem_p.add_run(clean_text(sections["memory"], "Sin dato explicito en memoria.")).font.size = Pt(9)
+        if copy["show_memory"]:
+            mem_p = doc.add_paragraph()
+            run = mem_p.add_run("Memoria de Calculo: ")
+            run.bold = True
+            run.font.size = Pt(9)
+            mem_p.add_run(clean_text(sections["memory"], "Sin dato explicito en memoria.")).font.size = Pt(9)
 
-        plan_p = doc.add_paragraph()
-        run = plan_p.add_run("Plano CAD / Evidencia: ")
-        run.bold = True
-        run.font.size = Pt(9)
-        plan_p.add_run(clean_text(sections["plan"], "Sin dato explicito en plano.")).font.size = Pt(9)
+        if copy["show_plan"]:
+            plan_p = doc.add_paragraph()
+            run = plan_p.add_run("Plano CAD / Evidencia: ")
+            run.bold = True
+            run.font.size = Pt(9)
+            plan_p.add_run(clean_text(sections["plan"], "Sin dato explicito en plano.")).font.size = Pt(9)
 
         status_p = doc.add_paragraph()
         run = status_p.add_run("Estado: ")
@@ -304,6 +435,22 @@ def generate_report_docx_bytes(
             )
         ).font.size = Pt(9)
 
+        visual_label = clean_text(str(obs.get("_visual_evidence_label") or "Referencia visual"), "Referencia visual")
+        visual_kind = str(obs.get("_visual_evidence_kind") or "").strip().lower()
+        visual_path = Path(str(obs.get("_visual_evidence_path") or "").strip())
+        if visual_label:
+            visual_title = doc.add_paragraph()
+            visual_run = visual_title.add_run(f"Referencia visual: {visual_label}")
+            visual_run.bold = True
+            visual_run.font.size = Pt(9)
+        if visual_path.exists() and visual_kind == "page_capture":
+            try:
+                doc.add_picture(str(visual_path), width=Cm(15.8))
+                doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+            except Exception:
+                fallback = doc.add_paragraph()
+                fallback.add_run(f"No se pudo insertar la referencia visual: {visual_path.name}").font.size = Pt(8)
+
         add_small_spacer(doc)
 
     section_number = 4
@@ -312,10 +459,9 @@ def generate_report_docx_bytes(
         doc.add_heading(f"{section_number}. EVIDENCIA DE LECTURA VERIFICADA", level=1)
         section_number += 1
         intro = doc.add_paragraph()
-        intro.add_run("Los siguientes recortes fueron detectados automaticamente en la lectura tecnica. ").bold = True
-        intro.add_run(
-            "Sirven como respaldo directo de lo que el sistema logro abrir y extraer desde memoria y planos antes de compatibilizar."
-        )
+        intro_bold, intro_text = copy["reading_intro"]
+        intro.add_run(intro_bold).bold = True
+        intro.add_run(intro_text)
         add_small_spacer(doc)
 
         for evidence in reading_evidences[:6]:
@@ -344,8 +490,9 @@ def generate_report_docx_bytes(
         doc.add_heading(f"{section_number}. EVIDENCIA VISUAL AUTOMATICA", level=1)
         section_number += 1
         intro = doc.add_paragraph()
-        intro.add_run("Las siguientes capturas fueron generadas automaticamente durante la revision. ").bold = True
-        intro.add_run("El modelo de AutoCAD se toma como fuente principal y los layouts se usan como apoyo visual.")
+        intro_bold, intro_text = copy["visual_intro"]
+        intro.add_run(intro_bold).bold = True
+        intro.add_run(intro_text)
         add_small_spacer(doc)
 
         for evidence in evidences[:4]:
@@ -367,19 +514,13 @@ def generate_report_docx_bytes(
 
     doc.add_heading(f"{section_number}. CONCLUSIONES Y ACCIONES RECOMENDADAS", level=1)
     if observations:
-        actions = [
-            f"Corregir con prioridad las {counts['critico'] + counts['alta']} observaciones criticas o altas antes de la aprobacion final.",
-            "Actualizar en paralelo memoria, planos y detalles constructivos para evitar inconsistencias entre especialidades.",
-            "Emitir una nueva revision del expediente con control de cambios y validacion final por el especialista estructural.",
-        ]
+        actions = copy["actions"](counts)
         for action in actions:
             paragraph = doc.add_paragraph(style="List Bullet")
             paragraph.add_run(action).font.size = Pt(9)
     else:
         paragraph = doc.add_paragraph()
-        paragraph.add_run(
-            "No se registraron observaciones para esta sesion. Se recomienda verificar la calidad del insumo documental antes de cerrar la revision."
-        ).font.size = Pt(9)
+        paragraph.add_run(copy["empty_message"]).font.size = Pt(9)
 
     add_small_spacer(doc)
 

@@ -48,6 +48,7 @@ DATA_DIR = REPO_DIR / "data"
 JOB_STORAGE_ROOT = DATA_DIR / "jobs"
 REVIEW_DOWNLOADS_ROOT = DATA_DIR / "review_downloads"
 BACKEND_CONTAINER_ROOT = Path("/opt/luna")
+REVIEW_REPORT_VERSION = 2
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
@@ -73,6 +74,7 @@ from luna.monitoring import (
 )
 from luna import analysis_service
 from luna import web_app as luna_web_app
+from luna.report_runtime import generate_report_docx_bytes
 from luna.project_blocks import (
     block_upload_target,
     create_project_block,
@@ -93,6 +95,7 @@ from app.views_session import (
     render_project_selector as _render_project_selector_view,
     render_session_topbar as _render_session_topbar_view,
 )
+from app.views.admin_panel import render_user_admin_panel as _render_user_admin_panel_view
 
 # Alias de compatibilidad para utilidades y pruebas antiguas.
 _wa = luna_web_app
@@ -136,7 +139,17 @@ REVIEW_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 REVIEW_FUTURES: dict[str, concurrent.futures.Future] = {}
 
 
-from app.core.auth import get_conn, _pbkdf2_iterations, _hash_password, _verify_password, _needs_hash_upgrade
+from app.core.auth import (
+    get_conn,
+    _pbkdf2_iterations,
+    _hash_password,
+    _verify_password,
+    _needs_hash_upgrade,
+    create_user_account,
+    get_user_by_username,
+    list_users,
+    update_user_access_level,
+)
 
 from app.core.auth import init_db, _crear_token_sesion, _verificar_token_sesion, _revocar_token_sesion, _has_users
 
@@ -144,29 +157,70 @@ from app.core.api_client import backend_api_disponible, backend_disponible, _bac
 
 from app.core.jobs_client import load_job_observations, load_job_evidences, load_job_report_bytes, list_analysis_history, retry_analysis_job, cancel_analysis_job
 
-from app.core.projects import save_project
+from app.core.projects import (
+    delete_project as delete_project_record,
+    load_project_files as load_project_files_record,
+    load_projects as load_projects_record,
+    save_project as save_project_record,
+    update_project_name as update_project_name_record,
+    update_project_files as update_project_files_record,
+    user_can_access_project,
+)
+
+
+def _current_user_id() -> int | None:
+    value = st.session_state.get("usuario_id")
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _current_access_level() -> str:
+    return str(st.session_state.get("access_level") or "projects").strip().lower() or "projects"
+
+
+def _user_can_access_projects() -> bool:
+    return _current_access_level() in {"admin", "projects"}
+
+
+def _user_can_access_study() -> bool:
+    return _current_access_level() in {"admin", "study"}
+
+
+def _sync_logged_user(username: str | None) -> bool:
+    user = get_user_by_username(str(username or "").strip())
+    if not user:
+        return False
+    st.session_state.logged_in = True
+    st.session_state.usuario = user["usuario"]
+    st.session_state.usuario_id = user["id"]
+    st.session_state.access_level = user["access_level"]
+    return True
+
+
+def save_project(nombre: str, owner_user_id: int | None = None) -> int:
+    effective_owner = int(owner_user_id or _current_user_id() or 0)
+    if effective_owner <= 0:
+        raise PermissionError("No hay un usuario valido para crear el proyecto.")
+    return save_project_record(nombre, effective_owner)
 
 
 def load_projects():
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id, nombre FROM proyectos ORDER BY id DESC;")
-            return cur.fetchall()
+    if not _user_can_access_projects():
+        return []
+    return load_projects_record(
+        owner_user_id=_current_user_id(),
+        include_all=_current_access_level() == "admin",
+    )
 
 
 def load_project_files(project_id: int) -> tuple[Path | None, Path | None]:
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT archivo_word, archivo_pdf FROM proyectos WHERE id = %s;",
-                (project_id,),
-            )
-            row = cur.fetchone()
-    if not row:
-        return None, None
-
-    word_path = Path(row[0]) if row[0] else None
-    cad_path = Path(row[1]) if row[1] else None
+    word_path, cad_path = load_project_files_record(
+        project_id,
+        owner_user_id=_current_user_id(),
+        include_all=_current_access_level() == "admin",
+    )
     if word_path and not word_path.exists():
         word_path = None
     if cad_path and not cad_path.exists():
@@ -191,21 +245,33 @@ def update_project_files(project_id: int, word_path: Path | None, cad_path: Path
     if _active_block_id():
         _sync_active_block_state()
         return
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE proyectos
-                SET archivo_word = %s, archivo_pdf = %s
-                WHERE id = %s;
-                """,
-                (
-                    str(word_path) if word_path else None,
-                    str(cad_path) if cad_path else None,
-                    project_id,
-                ),
-            )
-        conn.commit()
+    update_project_files_record(
+        project_id,
+        word_path,
+        cad_path,
+        owner_user_id=_current_user_id(),
+        include_all=_current_access_level() == "admin",
+    )
+
+
+def update_project_name(project_id: int, nombre: str, data_dir: Path | None = None):
+    return update_project_name_record(
+        project_id,
+        nombre,
+        owner_user_id=_current_user_id(),
+        include_all=_current_access_level() == "admin",
+        data_dir=data_dir,
+    )
+
+
+def delete_project(project_id: int, data_dir: Path | None = None, upload_root: Path | None = None) -> bool:
+    return delete_project_record(
+        project_id,
+        owner_user_id=_current_user_id(),
+        include_all=_current_access_level() == "admin",
+        data_dir=data_dir,
+        upload_root=upload_root,
+    )
 
 
 def _hash_bytes(payload: bytes) -> str:
@@ -396,6 +462,43 @@ def _history_entry_effective_reviewed_at(entry: dict | None) -> str:
     return ""
 
 
+def _review_snapshot_is_complete(review: dict | None) -> bool:
+    payload = review or {}
+    status = str(payload.get("status") or "").strip().lower()
+    observations = payload.get("observations")
+    has_observations = isinstance(observations, list) and len(observations) > 0
+    has_finished_output = bool(payload.get("download_path") or payload.get("report_download_path") or payload.get("marked_docx_bytes"))
+
+    if payload.get("reviewed_at") or has_observations:
+        return True
+    if has_finished_output and status not in {"running", "pending", "queued"}:
+        return True
+    return False
+
+
+def _history_entry_is_placeholder(entry: dict | None) -> bool:
+    payload = entry or {}
+    if _review_snapshot_is_complete(payload):
+        return False
+
+    status = str(payload.get("status") or "").strip().lower()
+    if status in {"running", "pending", "queued"}:
+        return True
+
+    review_json_path = _coerce_existing_path(payload.get("review_json_path"))
+    if review_json_path is not None:
+        try:
+            review_payload = json.loads(review_json_path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            review_payload = {}
+        if isinstance(review_payload, dict) and not _review_snapshot_is_complete(review_payload):
+            review_status = str(review_payload.get("status") or "").strip().lower()
+            if review_status in {"running", "pending", "queued"}:
+                return True
+
+    return False
+
+
 def _build_review_history_entry(
     kind: str,
     review: dict,
@@ -405,12 +508,7 @@ def _build_review_history_entry(
     snapshot = _review_snapshot_payload(review)
     if not snapshot or snapshot.get("error"):
         return None
-    if not (
-        snapshot.get("reviewed_at")
-        or snapshot.get("download_path")
-        or snapshot.get("report_download_path")
-        or snapshot.get("observations")
-    ):
+    if not _review_snapshot_is_complete(snapshot):
         return None
 
     source_path = str(snapshot.get("path") or fallback_source_path or "").strip()
@@ -487,155 +585,79 @@ def _upsert_review_history_entry(history: list[dict], entry: dict) -> list[dict]
 def _build_review_report_bytes(review: dict, source_label: str) -> tuple[bytes | None, str]:
     observations = review.get("observations") or []
     source_is_memory = str(source_label or "").upper().startswith("MEMORIA")
-    try:
-        from docx import Document  # type: ignore[import-untyped]
-        from docx.shared import Pt  # type: ignore[import-untyped]
-    except ImportError:
-        lines = [
-            f"REVISION TECNICA {source_label}",
-            "",
-            f"Revisado: {review.get('reviewed_at', '')}",
-            f"Resumen: {review.get('summary', '')}",
-            "",
-        ]
-        for index, observation in enumerate(observations, start=1):
-            status = str(observation.get("estado") or observation.get("estado_obs") or "OBSERVACION").strip().upper()
-            memoria = str(observation.get("memoria_calculo") or "").strip()
-            plano = str(observation.get("plano_cad") or "").strip()
-            has_word_evidence = bool(memoria)
-            if status == "CONFORME" and has_word_evidence:
-                compatibility_ok = "SI"
-                engineering_ok = "SI"
-                verification_reason = "Los cuadros de texto/calculo mantienen consistencia interna para este elemento estructural."
-            elif status == "NO CONFORME":
-                compatibility_ok = "NO"
-                engineering_ok = "NO"
-                verification_reason = "Se detecta incompatibilidad interna de datos para el elemento estructural analizado."
-            else:
-                compatibility_ok = "NO"
-                engineering_ok = "NO"
-                verification_reason = "Hay observaciones abiertas; requiere validacion tecnica antes de dar conformidad."
-            if not has_word_evidence:
-                verification_reason = (
-                    "No hay evidencia textual suficiente en el Word para cerrar la compatibilidad interna; "
-                    "se requiere completar trazabilidad del dato."
-                )
-
-            lines.extend(
-                [
-                    f"{index}. {observation.get('titulo_ia') or observation.get('titulo') or 'Observacion tecnica'}",
-                    f"   Elemento: {observation.get('elemento') or 'No identificado'}",
-                    f"   Ubicacion: {observation.get('ubicacion') or 'Sin ubicacion'}",
-                    f"   Evidencia memoria: {memoria or 'Sin dato explicito en la memoria revisada.'}",
-                    *([
-                        f"   Evidencia plano: {plano or 'Sin dato explicito en el plano o fuente complementaria.'}",
-                    ] if not source_is_memory else []),
-                    f"   Estado: {status}",
-                    f"   Analisis: {observation.get('resumen_ia') or observation.get('descripcion') or 'Sin analisis'}",
-                    f"   Correccion: {observation.get('recomendacion_ia') or observation.get('recomendacion') or 'Verificar y corregir'}",
-                    "   Verificacion tecnica de calculo:",
-                    f"      - Compatibilidad interna de datos (cuadros de texto/calculo): {compatibility_ok}",
-                    f"      - Datos del elemento estructural correctos: {engineering_ok}",
-                    f"      - Sustento tecnico: {verification_reason}",
-                    "   Captura/Referencia visual: [Pegar aqui el recorte puntual donde aparece el error en el Word]",
-                    "",
-                ]
+    source_path = _coerce_existing_path(review.get("source_archive_path")) or _coerce_existing_path(review.get("path"))
+    project_scope = st.session_state.get("proyecto_nombre") or review.get("project_name") or Path(str(review.get("name") or "revision")).stem
+    visual_evidences: list[dict[str, str]] = []
+    if observations:
+        visual_builder = getattr(_wa, "generate_observation_visual_evidences", None)
+        if callable(visual_builder):
+            visual_dir = (
+                REVIEW_DOWNLOADS_ROOT
+                / _review_scope_name(str(project_scope))
+                / "evidencias_observaciones"
+                / f"{_review_timestamp(review.get('reviewed_at'))}__{'memoria' if source_is_memory else 'plano'}"
             )
-        payload = "\n".join(lines).encode("utf-8")
-        return payload, "text/plain"
+            try:
+                enriched_observations, visual_evidences = visual_builder(source_path, observations, visual_dir, source_label)
+                observations = enriched_observations
+                review["observations"] = observations
+                if visual_evidences:
+                    review["observation_visual_evidences"] = visual_evidences
+            except Exception:
+                visual_evidences = []
 
-    doc = Document()
-    doc.add_heading(f"Informe de observaciones de incompatibilidades - {source_label}", level=0)
-    doc.add_paragraph(f"Revisado: {review.get('reviewed_at', '')}")
-    doc.add_paragraph(f"Resumen tecnico inicial: {review.get('summary', 'Sin resumen tecnico inicial.')}")
-    doc.add_paragraph(f"Total de incompatibilidades detectadas: {len(observations)}")
-    intro = doc.add_paragraph()
-    intro_run = intro.add_run("A continuacion, el reporte tecnico detallado:")
-    intro_run.bold = True
-    intro_run.font.size = Pt(10)
+    reading_evidence = review.get("reading_evidence") or {}
+    reading_evidences = []
+    if reading_evidence or review.get("reading_clips"):
+        reading_evidences.append(
+            {
+                "source_kind": "memory" if source_is_memory else "plan",
+                "source_file": str(review.get("source_name") or review.get("name") or ""),
+                "method": str(reading_evidence.get("method") or ""),
+                "snippets": list(reading_evidence.get("snippets") or review.get("reading_clips") or []),
+            }
+        )
+
+    payload = generate_report_docx_bytes(
+        project_name=str(project_scope),
+        plan_name="" if source_is_memory else str(review.get("source_name") or review.get("name") or ""),
+        memory_name=str(review.get("source_name") or review.get("name") or "") if source_is_memory else "",
+        analysis_started_at=str(review.get("reviewed_at") or ""),
+        model_name=str(review.get("resolved_model_name") or review.get("model") or ""),
+        observations=observations,
+        evidences=visual_evidences,
+        reading_evidences=reading_evidences,
+        report_scope="memory" if source_is_memory else "plan",
+    )
+    if payload:
+        review["report_template_version"] = REVIEW_REPORT_VERSION
+        return payload, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    lines = [
+        f"REVISION TECNICA {source_label}",
+        "",
+        f"Revisado: {review.get('reviewed_at', '')}",
+        f"Resumen: {review.get('summary', '')}",
+        "",
+    ]
     for index, observation in enumerate(observations, start=1):
-        doc.add_heading(f"{index}. {observation.get('titulo_ia') or observation.get('titulo') or 'Observacion tecnica'}", level=1)
-        title = doc.add_paragraph()
-        title.add_run(f"Elemento analizado: {observation.get('elemento') or 'No identificado'}").bold = True
-        for run in title.runs:
-            run.font.size = Pt(9)
-        location_paragraph = doc.add_paragraph()
-        location_paragraph.add_run("Ubicacion / tramo: ").bold = True
-        location_paragraph.add_run(observation.get('ubicacion') or 'Sin ubicacion')
-        for run in location_paragraph.runs:
-            run.font.size = Pt(9)
-        status = str(observation.get("estado") or observation.get("estado_obs") or "OBSERVACION").strip().upper()
-        memoria = str(observation.get("memoria_calculo") or "").strip() or "Sin evidencia explicita en memoria."
-        plano = str(observation.get("plano_cad") or "").strip() or "Sin evidencia explicita en plano."
-        has_word_evidence = memoria != "Sin evidencia explicita en memoria."
-
-        if status == "CONFORME" and has_word_evidence:
-            compatibility_ok = "SI"
-            engineering_ok = "SI"
-            verification_reason = "Los cuadros de texto/calculo mantienen consistencia interna para este elemento estructural."
-        elif status == "NO CONFORME":
-            compatibility_ok = "NO"
-            engineering_ok = "NO"
-            verification_reason = "Se detecta incompatibilidad interna de datos para el elemento estructural analizado."
-        else:
-            compatibility_ok = "NO"
-            engineering_ok = "NO"
-            verification_reason = "Hay observaciones abiertas; requiere validacion tecnica antes de dar conformidad."
-        if not has_word_evidence:
-            verification_reason = (
-                "No hay evidencia textual suficiente en el Word para cerrar la compatibilidad interna; "
-                "se requiere completar trazabilidad del dato."
-            )
-
-        memory_paragraph = doc.add_paragraph()
-        memory_paragraph.add_run("Memoria de Calculo: ").bold = True
-        memory_paragraph.add_run(memoria)
-        for run in memory_paragraph.runs:
-            run.font.size = Pt(9)
-        if not source_is_memory:
-            plan_paragraph = doc.add_paragraph()
-            plan_paragraph.add_run("Plano CAD / evidencia: ").bold = True
-            plan_paragraph.add_run(plano)
-            for run in plan_paragraph.runs:
-                run.font.size = Pt(9)
-        status_paragraph = doc.add_paragraph()
-        status_paragraph.add_run("Estado: ").bold = True
-        status_paragraph.add_run(status)
-        for run in status_paragraph.runs:
-            run.font.size = Pt(9)
-        analysis_paragraph = doc.add_paragraph()
-        analysis_paragraph.add_run("Analisis tecnico: ").bold = True
-        analysis_paragraph.add_run(
-            observation.get('resumen_ia') or observation.get('descripcion') or 'Sin analisis tecnico.'
+        lines.extend(
+            [
+                f"{index}. {observation.get('titulo_ia') or observation.get('titulo') or 'Observacion tecnica'}",
+                f"   Elemento: {observation.get('elemento') or 'No identificado'}",
+                f"   Ubicacion: {observation.get('ubicacion') or 'Sin ubicacion'}",
+                f"   Evidencia memoria: {observation.get('memoria_calculo') or 'Sin dato explicito en la memoria revisada.'}",
+                *([
+                    f"   Evidencia plano: {observation.get('plano_cad') or 'Sin dato explicito en el plano o fuente complementaria.'}",
+                ] if not source_is_memory else []),
+                f"   Estado: {observation.get('estado') or observation.get('estado_obs') or 'OBSERVACION'}",
+                f"   Analisis: {observation.get('resumen_ia') or observation.get('descripcion') or 'Sin analisis'}",
+                f"   Correccion: {observation.get('recomendacion_ia') or observation.get('recomendacion') or 'Verificar y corregir'}",
+                f"   Referencia visual: {observation.get('_visual_evidence_label') or 'No disponible'}",
+                "",
+            ]
         )
-        for run in analysis_paragraph.runs:
-            run.font.size = Pt(9)
-        recommendation_paragraph = doc.add_paragraph()
-        recommendation_paragraph.add_run("Correccion requerida: ").bold = True
-        recommendation_paragraph.add_run(
-            observation.get('recomendacion_ia') or observation.get('recomendacion') or 'Verificar y corregir.'
-        )
-        for run in recommendation_paragraph.runs:
-            run.font.size = Pt(9)
-
-        verification_paragraph = doc.add_paragraph()
-        verification_paragraph.add_run("Verificacion tecnica de calculo: ").bold = True
-        verification_paragraph.add_run(
-            f"Compatibilidad interna de datos (cuadros de texto/calculo): {compatibility_ok}. "
-            f"Datos del elemento estructural correctos: {engineering_ok}. "
-            f"Sustento tecnico: {verification_reason}"
-        )
-        for run in verification_paragraph.runs:
-            run.font.size = Pt(9)
-
-        capture_paragraph = doc.add_paragraph()
-        capture_paragraph.add_run("Captura / referencia visual: ").bold = True
-        capture_paragraph.add_run("[Pegar aqui el recorte puntual donde aparece el error en el Word]")
-        for run in capture_paragraph.runs:
-            run.font.size = Pt(9)
-    output = io.BytesIO()
-    doc.save(output)
-    return output.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return "\n".join(lines).encode("utf-8"), "text/plain"
 
 
 def _ensure_review_download(kind: str, review: dict, project_name: str | None) -> dict:
@@ -643,6 +665,9 @@ def _ensure_review_download(kind: str, review: dict, project_name: str | None) -
         return review
     review = _ensure_review_source_archive(kind, review, project_name)
     review = _ensure_review_json_archive(kind, review, project_name)
+    if not _review_snapshot_is_complete(review):
+        return review
+    report_is_current = int(review.get("report_template_version") or 0) >= REVIEW_REPORT_VERSION
     if (
         review.get("download_path")
         and Path(review["download_path"]).exists()
@@ -651,6 +676,7 @@ def _ensure_review_download(kind: str, review: dict, project_name: str | None) -
             or (
                 review.get("report_download_path")
                 and Path(review["report_download_path"]).exists()
+                and report_is_current
             )
         )
     ):
@@ -772,7 +798,13 @@ def _block_review_history(block_data: dict | None, kind: str) -> list[dict]:
     payload = block_data or {}
     review_history = payload.get("review_history") or {}
     history = review_history.get(kind) or []
-    items = [item for item in history if isinstance(item, dict) and str(item.get("run_id") or "").strip()]
+    items = [
+        item
+        for item in history
+        if isinstance(item, dict)
+        and str(item.get("run_id") or "").strip()
+        and not _history_entry_is_placeholder(item)
+    ]
     return sorted(items, key=_history_entry_sort_key, reverse=True)
 
 
@@ -1486,6 +1518,10 @@ def render_project_screen():
         render_project_blocks_home()
 
 
+def render_user_admin_panel():
+    _render_user_admin_panel_view(globals())
+
+
 def main():
     init_session_state()
 
@@ -1508,14 +1544,38 @@ def main():
         token_url = st.query_params.get("t", "")
         if token_url:
             usuario_recuperado = _verificar_token_sesion(token_url)
-            if usuario_recuperado:
-                st.session_state.logged_in = True
-                st.session_state.usuario = usuario_recuperado
+            if usuario_recuperado and _sync_logged_user(usuario_recuperado):
                 st.session_state.session_token = token_url
+            st.rerun()
+
+    if st.session_state.logged_in:
+        if not _sync_logged_user(st.session_state.get("usuario")):
+            st.session_state.logged_in = False
+            st.session_state.usuario = None
+            st.session_state.usuario_id = None
+            st.session_state.access_level = "projects"
+            st.session_state.session_token = ""
+            st.query_params.clear()
+            st.rerun()
+
+        if not _user_can_access_projects() and st.session_state.get("proyecto_id") is not None:
+            st.session_state.proyecto_id = None
+            st.session_state.proyecto_nombre = None
+
+        selected_project_id = st.session_state.get("proyecto_id")
+        if selected_project_id and not user_can_access_project(
+            int(selected_project_id),
+            owner_user_id=_current_user_id(),
+            include_all=_current_access_level() == "admin",
+        ):
+            st.session_state.proyecto_id = None
+            st.session_state.proyecto_nombre = None
             st.rerun()
 
     if not st.session_state.logged_in:
         render_login_screen()
+    elif st.query_params.get("admin_panel", "") == "usuarios":
+        render_user_admin_panel()
     elif st.query_params.get("view", "") == "user_detail":
         render_user_detail_window()
     elif st.session_state.proyecto_id is None:

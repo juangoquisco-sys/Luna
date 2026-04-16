@@ -86,6 +86,13 @@ _ARTIFACT_TYPE_LABELS = {
     "observations_json": "Observaciones JSON",
 }
 
+_SYSTEM_MODEL_NAMES = {
+    "doc-parser",
+    "cad-parser",
+    "pdf-parser",
+    "text-parser",
+}
+
 
 def _ui_text(value: object, fallback: str = "") -> str:
     text = repair_text(value).strip()
@@ -95,6 +102,63 @@ def _ui_text(value: object, fallback: str = "") -> str:
 def _ui_multiline_text(value: object, fallback: str = "") -> str:
     text = repair_text(value).strip()
     return text or fallback
+
+
+def _guess_model_provider(model_name: str) -> str:
+    raw = str(model_name or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("llm2::") or "deepseek" in raw:
+        return "deepseek"
+    if raw.startswith("gpt-") or "openai" in raw:
+        return "openai"
+    return ""
+
+
+def _format_model_display(model_name: object, provider: object = "") -> str:
+    raw_name = str(model_name or "").strip()
+    raw_provider = str(provider or "").strip()
+    normalized_name = raw_name.lower()
+    normalized_provider = raw_provider.lower()
+
+    if normalized_name.startswith("llm2::"):
+        raw_name = raw_name.split("::", 1)[1].strip()
+        normalized_name = raw_name.lower()
+        if not raw_provider:
+            raw_provider = _guess_model_provider(raw_name)
+            normalized_provider = raw_provider.lower()
+
+    if (
+        normalized_provider == "system"
+        or normalized_name in _SYSTEM_MODEL_NAMES
+        or normalized_name.endswith("-parser")
+    ):
+        return ""
+
+    if not raw_provider:
+        raw_provider = _guess_model_provider(raw_name)
+
+    if raw_name and raw_provider:
+        return f"{raw_name} ({raw_provider})"
+    return raw_name or raw_provider
+
+
+def _selected_analysis_model_label(stage_rows: list[dict], llm_runs: list[dict]) -> str:
+    session_model = _format_model_display(st.session_state.get("topbar_model") or "")
+    if session_model:
+        return session_model
+
+    for item in llm_runs:
+        display = _format_model_display(item.get("model_name"), item.get("provider"))
+        if display:
+            return display
+
+    for row in stage_rows:
+        display = _format_model_display(row.get("model_name"), row.get("model_provider"))
+        if display:
+            return display
+
+    return "-"
 
 
 def _download_mime_for_path(path: Path) -> str:
@@ -213,7 +277,37 @@ def _build_client_file_uri(path: Path | None) -> str:
 
 
 def _local_opener_url() -> str:
-    return str(os.getenv("LUNA_LOCAL_OPENER_URL", "http://127.0.0.1:8711") or "").strip().rstrip("/")
+    configured_url = str(os.getenv("LUNA_LOCAL_OPENER_URL", "http://127.0.0.1:8711") or "").strip().rstrip("/")
+    if not configured_url:
+        return ""
+
+    parsed_configured = urlsplit(configured_url)
+    configured_host = (parsed_configured.hostname or "").strip().lower()
+    if configured_host not in {"127.0.0.1", "localhost", "::1"}:
+        return configured_url
+
+    context_url = str(getattr(st.context, "url", "") or "").strip()
+    if not context_url:
+        return configured_url
+
+    parsed_context = urlsplit(context_url)
+    browser_host = (parsed_context.hostname or "").strip()
+    if not browser_host or browser_host.lower() in {"127.0.0.1", "localhost", "::1"}:
+        return configured_url
+
+    opener_netloc = browser_host
+    if parsed_configured.port:
+        opener_netloc = f"{browser_host}:{parsed_configured.port}"
+
+    return urlunsplit(
+        (
+            parsed_context.scheme or parsed_configured.scheme or "http",
+            opener_netloc,
+            parsed_configured.path,
+            parsed_configured.query,
+            parsed_configured.fragment,
+        )
+    ).rstrip("/")
 
 
 def _render_local_open_action(container, label: str, path: Path | None, key: str, app_kind: str) -> bool:
@@ -282,7 +376,12 @@ def _render_local_open_action(container, label: str, path: Path | None, key: str
                     btn.disabled = false;
                   }}, 1200);
                 }} catch (error) {{
-                  status.textContent = error.message || "No se pudo abrir el archivo.";
+                  const fallbackMessage = (
+                    error instanceof TypeError
+                      ? "No se pudo conectar con el servicio de apertura local. Reinicia LUNA o verifica el puerto 8711."
+                      : "No se pudo abrir el archivo."
+                  );
+                  status.textContent = error.message || fallbackMessage;
                   status.style.display = "block";
                   btn.textContent = original;
                   btn.disabled = false;
@@ -540,10 +639,55 @@ def _render_review_download_card(
         total_reviews = len(option_ids)
         order_map = {run_id: total_reviews - index for index, run_id in enumerate(option_ids)}
 
+        def _history_observations_count(item: dict[str, Any]) -> int:
+            observations = item.get("observations")
+            if isinstance(observations, list):
+                return len(observations)
+            raw_count = item.get("observations_count")
+            if raw_count not in (None, ""):
+                try:
+                    return int(raw_count)
+                except Exception:
+                    pass
+            review_json_path = str(item.get("review_json_path") or "").strip()
+            if review_json_path:
+                try:
+                    payload = json.loads(Path(review_json_path).read_text(encoding="utf-8", errors="replace"))
+                    payload_observations = payload.get("observations")
+                    if isinstance(payload_observations, list):
+                        return len(payload_observations)
+                except Exception:
+                    pass
+            return 0
+
+        def _history_model_label(item: dict[str, Any]) -> str:
+            model_name = str(item.get("model_name") or "").strip()
+            provider = str(item.get("provider") or "").strip()
+            review_json_path = str(item.get("review_json_path") or "").strip()
+
+            if (not model_name or not provider) and review_json_path:
+                try:
+                    payload = json.loads(Path(review_json_path).read_text(encoding="utf-8", errors="replace"))
+                    if not model_name:
+                        model_name = str(
+                            payload.get("resolved_model_name")
+                            or payload.get("model_name")
+                            or payload.get("model")
+                            or ""
+                        ).strip()
+                    if not provider:
+                        provider = str(payload.get("provider") or "").strip()
+                except Exception:
+                    pass
+
+            if model_name and provider:
+                return f"{model_name} ({provider})"
+            return model_name or provider or "-"
+
         def _format_option(run_id: str) -> str:
             item = option_map[run_id]
             reviewed_at = str(ctx["_history_entry_effective_reviewed_at"](item) or "").replace("T", " ")[:16] or "sin fecha"
-            observations = int(item.get("observations_count") or 0)
+            observations = _history_observations_count(item)
             return f"Revision {order_map[run_id]} | {reviewed_at} | {observations} obs"
 
         selected_option = st.selectbox(
@@ -556,13 +700,22 @@ def _render_review_download_card(
 
         selected_entry = option_map.get(selected_option) or selected_run or history[0]
         current_selected_entry = option_map.get(selected_run_id) or selected_run or history[0]
+        selected_model_label = _history_model_label(selected_entry)
+        current_selected_model_label = _history_model_label(current_selected_entry)
+        review_scope_label = "memoria" if kind == "word" else "plano"
         if selected_option == selected_run_id:
-            st.caption(f"Seleccion actual para compatibilidad: {_format_option(selected_option)}")
-        else:
-            st.caption(f"Vista previa: {_format_option(selected_option)}")
             st.caption(
-                "En compatibilidad se esta usando: "
-                f"{_format_option(str(current_selected_entry.get('run_id') or selected_run_id))}"
+                f"Revision activa de {review_scope_label}: "
+                f"{_format_option(selected_option)} | Modelo IA usado en este analisis: {selected_model_label}"
+            )
+        else:
+            st.caption(
+                f"Vista previa de {review_scope_label}: {_format_option(selected_option)} | Modelo IA usado en esta revision: {selected_model_label}"
+            )
+            st.caption(
+                f"Revision activa de {review_scope_label}: "
+                f"{_format_option(str(current_selected_entry.get('run_id') or selected_run_id))} | "
+                f"Modelo IA usado en este analisis: {current_selected_model_label}"
             )
 
         native_source_path = str(selected_entry.get("source_archive_path") or selected_entry.get("source_path") or "").strip()
@@ -606,11 +759,11 @@ def _render_review_download_card(
         else:
             action_cols = st.columns([1.0, 1.0, 1.2])
             if kind == "word":
-                _render_open_word_action(
+                _render_file_action(
                     action_cols[0],
-                    "Abrir Word nativo",
+                    "Descargar Word nativo",
                     native_file,
-                    key=f"{key_prefix}_open_native_word",
+                    key=f"{key_prefix}_download_native_word",
                 )
             else:
                 _render_file_action(
@@ -620,19 +773,19 @@ def _render_review_download_card(
                     key=f"{key_prefix}_download_native_file",
                 )
             if report_file is not None:
-                _render_open_word_action(
+                _render_file_action(
                     action_cols[1],
-                    secondary_label,
+                    "Descargar informe de observaciones",
                     report_file,
-                    key=f"{key_prefix}_open_report_file",
+                    key=f"{key_prefix}_download_report_file",
                 )
             else:
                 if kind == "word":
-                    _render_open_word_action(
+                    _render_file_action(
                         action_cols[1],
-                        "Abrir Word revisado",
+                        "Descargar Word revisado",
                         secondary_file,
-                        key=f"{key_prefix}_open_secondary_word",
+                        key=f"{key_prefix}_download_secondary_word",
                     )
                 else:
                     _render_file_action(
@@ -642,12 +795,31 @@ def _render_review_download_card(
                         key=f"{key_prefix}_download_secondary_file",
                     )
 
-        select_button_label = (
-            "En compatibilidad"
-            if selected_option == selected_run_id
-            else "Usar en compatibilidad"
-        )
-        select_container = action_cols[3] if kind == "cad" else action_cols[2]
+            if kind == "word":
+                open_cols = st.columns([1.0, 1.0, 1.2])
+                _render_open_word_action(
+                    open_cols[0],
+                    "Abrir Word nativo",
+                    native_file,
+                    key=f"{key_prefix}_open_native_word",
+                )
+                if report_file is not None:
+                    _render_open_word_action(
+                        open_cols[1],
+                        "Abrir informe de observaciones",
+                        report_file,
+                        key=f"{key_prefix}_open_report_file",
+                    )
+                else:
+                    _render_open_word_action(
+                        open_cols[1],
+                        "Abrir Word revisado",
+                        secondary_file,
+                        key=f"{key_prefix}_open_secondary_word",
+                    )
+
+        select_button_label = "Revision activa" if selected_option == selected_run_id else "Usar esta revision"
+        select_container = action_cols[3] if kind == "cad" else (open_cols[2] if kind == "word" else action_cols[2])
         if selected_option == selected_run_id:
             _render_static_action_button(
                 select_container,
@@ -982,9 +1154,9 @@ def _pipeline_hybrid_eta_seconds(stage_rows: list[dict], baseline_rows: list[dic
     return None
 
 
-def _group_pipeline_stages(stage_rows: list[dict]) -> list[dict[str, Any]]:
+def _group_pipeline_stages(stage_rows: list[dict], *, active_model_label: str = "") -> list[dict[str, Any]]:
     grouped_rows: list[dict[str, Any]] = []
-    for _, label, stage_names in _TOP_LEVEL_STAGE_GROUPS:
+    for group_key, label, stage_names in _TOP_LEVEL_STAGE_GROUPS:
         rows = [row for row in stage_rows if row.get("stage_name") in stage_names]
         if not rows:
             continue
@@ -1006,14 +1178,14 @@ def _group_pipeline_stages(stage_rows: list[dict]) -> list[dict[str, Any]]:
 
         model_labels: list[str] = []
         for row in rows:
-            model_name = str(row.get("model_name") or "").strip()
-            provider = str(row.get("model_provider") or "").strip()
-            if model_name and provider:
-                display = f"{model_name} ({provider})"
-            else:
-                display = model_name or provider
+            display = _format_model_display(row.get("model_name"), row.get("model_provider"))
             if display and display not in model_labels:
                 model_labels.append(display)
+
+        if active_model_label and group_key == "compare":
+            models_text = active_model_label
+        else:
+            models_text = ", ".join(model_labels[:2]) or active_model_label or "-"
 
         message = ""
         for row in rows:
@@ -1027,7 +1199,7 @@ def _group_pipeline_stages(stage_rows: list[dict]) -> list[dict[str, Any]]:
                 "label": label,
                 "status": summary_status,
                 "progress": progress_value,
-                "models": ", ".join(model_labels[:2]) or "-",
+                "models": models_text,
                 "message": message,
                 "elapsed": _format_duration(sum(value for value in (_stage_elapsed_seconds(row) for row in rows) if value)),
                 "eta": _format_duration(next((value for value in (_stage_eta_seconds(row) for row in rows) if value is not None), None)),
@@ -1338,10 +1510,11 @@ def _render_llm_activity_panel(job_id: str, *, expanded: bool) -> None:
 
     with st.expander("Seguimiento IA por etapas", expanded=expanded):
         st.caption("Actualizacion automatica cada 5 segundos mientras el analisis trabaja en segundo plano.")
+        active_model_label = _selected_analysis_model_label(stage_rows, llm_runs)
 
-        grouped_rows = _group_pipeline_stages(stage_rows)
+        grouped_rows = _group_pipeline_stages(stage_rows, active_model_label=active_model_label)
         if grouped_rows:
-            header_cols = st.columns([2.8, 1.1, 1.5, 0.7, 0.9, 0.9])
+            header_cols = st.columns([2.8, 1.1, 1.9, 0.7, 0.9, 0.9])
             header_cols[0].caption("Etapa")
             header_cols[1].caption("Estado")
             header_cols[2].caption("Modelo")
@@ -1349,7 +1522,7 @@ def _render_llm_activity_panel(job_id: str, *, expanded: bool) -> None:
             header_cols[4].caption("Tiempo")
             header_cols[5].caption("ETA")
             for row in grouped_rows:
-                cols = st.columns([2.8, 1.1, 1.5, 0.7, 0.9, 0.9])
+                cols = st.columns([2.8, 1.1, 1.9, 0.7, 0.9, 0.9])
                 cols[0].markdown(f"**{row['label']}**")
                 cols[1].caption(_stage_status_label(row["status"]))
                 cols[2].caption(row["models"])
@@ -1364,6 +1537,7 @@ def _render_llm_activity_panel(job_id: str, *, expanded: bool) -> None:
 
         st.markdown("**Actividad LLM reciente**")
         if not llm_runs:
+            st.caption(f"Modelo activo de esta corrida: {active_model_label}")
             st.caption("Todavia no hay corridas IA registradas. Apareceran aqui apenas una etapa empiece a consultar el modelo.")
             return
 

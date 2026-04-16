@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 from typing import Any
 
 
@@ -230,12 +232,58 @@ def _render_block_stage_selector(
 def _review_run_label(entry: dict[str, Any]) -> str:
     reviewed_at = str(entry.get("reviewed_at") or "").replace("T", " ")[:19] or "sin fecha"
     source_name = str(entry.get("source_name") or "Archivo sin nombre").strip() or "Archivo sin nombre"
-    observations_count = int(entry.get("observations_count") or 0)
+    observations = entry.get("observations")
+    if isinstance(observations, list):
+        observations_count = len(observations)
+    else:
+        raw_count = entry.get("observations_count")
+        if raw_count not in (None, ""):
+            try:
+                observations_count = int(raw_count)
+            except Exception:
+                observations_count = 0
+        else:
+            observations_count = 0
+            review_json_path = str(entry.get("review_json_path") or "").strip()
+            if review_json_path:
+                try:
+                    payload = json.loads(Path(review_json_path).read_text(encoding="utf-8", errors="replace"))
+                    payload_observations = payload.get("observations")
+                    if isinstance(payload_observations, list):
+                        observations_count = len(payload_observations)
+                except Exception:
+                    observations_count = 0
     method = str(entry.get("reading_method") or "").replace("_", " ").strip()
     parts = [reviewed_at, source_name, f"{observations_count} obs"]
     if method:
         parts.append(method)
     return " | ".join(parts)
+
+
+def _review_model_label(entry: dict[str, Any] | None) -> str:
+    payload = entry or {}
+    model_name = str(payload.get("model_name") or "").strip()
+    provider = str(payload.get("provider") or "").strip()
+
+    review_json_path = str(payload.get("review_json_path") or "").strip()
+    if (not model_name or not provider) and review_json_path:
+        try:
+            review_payload = json.loads(Path(review_json_path).read_text(encoding="utf-8", errors="replace"))
+            if not model_name:
+                model_name = str(
+                    review_payload.get("resolved_model_name")
+                    or review_payload.get("model_name")
+                    or review_payload.get("model")
+                    or ""
+                ).strip()
+            if not provider:
+                provider = str(review_payload.get("provider") or "").strip()
+        except Exception:
+            pass
+
+    if model_name and provider:
+        return f"{model_name} ({provider})"
+    return model_name or provider or "-"
 
 
 def _render_review_run_selector(ctx: dict[str, Any], block: dict, kind: str, section_label: str) -> dict | None:
@@ -588,11 +636,15 @@ def render_block_analysis_workspace(ctx: dict[str, Any]) -> None:
             with selected_cols[0]:
                 st.markdown("**Memoria elegida**")
                 st.caption(_review_run_label(selected_word_run) if selected_word_run else "Sin corrida seleccionada")
+                if selected_word_run:
+                    st.caption(f"Modelo IA usado en esta revision: {_review_model_label(selected_word_run)}")
                 if selected_word_source_path:
                     st.caption(f"Word nativo: {selected_word_source_path.name}")
             with selected_cols[1]:
                 st.markdown("**Plano elegido**")
                 st.caption(_review_run_label(selected_cad_run) if selected_cad_run else "Sin corrida seleccionada")
+                if selected_cad_run:
+                    st.caption(f"Modelo IA usado en esta revision: {_review_model_label(selected_cad_run)}")
                 if selected_cad_source_path:
                     st.caption(f"Plano nativo: {selected_cad_source_path.name}")
             if not selected_word_run or not selected_cad_run:
@@ -655,7 +707,11 @@ def render_block_analysis_workspace(ctx: dict[str, Any]) -> None:
 
             if not st.session_state.get("job_id") and not (st.session_state.get("observaciones") or []):
                 st.progress(0.0)
-                st.caption("Compatibilizacion: 0% | memoria y plano listos para procesar")
+                current_compare_model = (st.session_state.get("topbar_model") or "").strip() or "gpt-5.4-pro"
+                st.caption(
+                    "Compatibilizacion: 0% | memoria y plano listos para procesar | "
+                    f"Modelo IA para este analisis: {current_compare_model}"
+                )
                 with st.container(border=True):
                     ctx["render_panel_title"]("Resultado de compatibilizacion")
                     st.caption("Todavia no hay observaciones, archivos comparativos o informe final para este bloque.")

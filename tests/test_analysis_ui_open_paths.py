@@ -37,6 +37,24 @@ class AnalysisUiOpenPathTests(unittest.TestCase):
 
         self.assertEqual(uri, "")
 
+    def test_local_opener_url_uses_browser_host_for_lan_sessions(self):
+        fake_context = type("Context", (), {"url": "http://172.16.10.37:8502/"})()
+        with patch.dict(os.environ, {"LUNA_LOCAL_OPENER_URL": "http://127.0.0.1:8711"}, clear=False), patch.object(
+            analysis_ui.st, "context", fake_context
+        ):
+            opener_url = analysis_ui._local_opener_url()
+
+        self.assertEqual(opener_url, "http://172.16.10.37:8711")
+
+    def test_local_opener_url_keeps_explicit_non_loopback_host(self):
+        fake_context = type("Context", (), {"url": "http://172.16.10.37:8502/"})()
+        with patch.dict(os.environ, {"LUNA_LOCAL_OPENER_URL": "http://192.168.1.50:9900"}, clear=False), patch.object(
+            analysis_ui.st, "context", fake_context
+        ):
+            opener_url = analysis_ui._local_opener_url()
+
+        self.assertEqual(opener_url, "http://192.168.1.50:9900")
+
 
 if __name__ == "__main__":
     unittest.main()

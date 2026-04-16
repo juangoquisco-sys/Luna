@@ -46,6 +46,7 @@ def test_build_project_selector_rows_aggregates_block_states():
         {
             "project_id": 7,
             "project_name": "Usicayos",
+            "owner_name": "",
             "blocks_label": "2",
             "word_label": "Parcial",
             "cad_label": "Completo",
@@ -54,6 +55,7 @@ def test_build_project_selector_rows_aggregates_block_states():
         {
             "project_id": 8,
             "project_name": "Otro",
+            "owner_name": "",
             "blocks_label": "0",
             "word_label": "Sin bloques",
             "cad_label": "Sin bloques",

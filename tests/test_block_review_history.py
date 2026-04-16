@@ -76,6 +76,75 @@ def test_ensure_review_download_archives_cad_review_json_when_download_exists():
             app_main.REVIEW_DOWNLOADS_ROOT = original_root
 
 
+def test_ensure_review_download_skips_placeholder_running_review_outputs():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        source_path = tmp_path / "memoria_v1.docx"
+        source_path.write_bytes(b"demo")
+
+        original_root = app_main.REVIEW_DOWNLOADS_ROOT
+        app_main.REVIEW_DOWNLOADS_ROOT = tmp_path / "review_downloads"
+
+        try:
+            review = {
+                "status": "running",
+                "path": str(source_path),
+                "name": "memoria_v1.docx",
+                "request_id": "req-123",
+            }
+
+            ensured = app_main._ensure_review_download("word", review, "Proyecto Demo")
+
+            assert ensured.get("download_path", "") == ""
+            assert ensured.get("report_download_path", "") == ""
+            assert ensured.get("review_json_path", "") == ""
+        finally:
+            app_main.REVIEW_DOWNLOADS_ROOT = original_root
+
+
+def test_ensure_review_download_regenerates_word_report_when_template_version_is_old():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        source_path = tmp_path / "memoria_v1.docx"
+        source_path.write_bytes(b"demo")
+        marked_docx = tmp_path / "memoria_revisado_ia.docx"
+        marked_docx.write_bytes(b"marked")
+        old_report = tmp_path / "memoria_informe_observaciones.docx"
+        old_report.write_bytes(b"old-report")
+
+        original_root = app_main.REVIEW_DOWNLOADS_ROOT
+        original_builder = app_main._build_review_report_bytes
+        app_main.REVIEW_DOWNLOADS_ROOT = tmp_path / "review_downloads"
+
+        try:
+            def fake_build_review_report_bytes(review, label):
+                review["report_template_version"] = app_main.REVIEW_REPORT_VERSION
+                return b"new-report", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+            app_main._build_review_report_bytes = fake_build_review_report_bytes
+            review = {
+                "reviewed_at": "2026-04-16T00:07:50",
+                "path": str(source_path),
+                "name": "memoria_v1.docx",
+                "download_path": str(marked_docx),
+                "download_name": marked_docx.name,
+                "report_download_path": str(old_report),
+                "report_download_name": old_report.name,
+                "report_template_version": app_main.REVIEW_REPORT_VERSION - 1,
+                "observations": [{"titulo_ia": "Obs 1"}],
+            }
+
+            ensured = app_main._ensure_review_download("word", review, "Proyecto Demo")
+
+            assert ensured["report_template_version"] == app_main.REVIEW_REPORT_VERSION
+            assert Path(ensured["report_download_path"]).exists()
+            assert Path(ensured["report_download_path"]).read_bytes() == b"new-report"
+            assert ensured["report_download_path"] != str(old_report)
+        finally:
+            app_main.REVIEW_DOWNLOADS_ROOT = original_root
+            app_main._build_review_report_bytes = original_builder
+
+
 def test_selected_review_source_path_uses_selected_run():
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -205,3 +274,33 @@ def test_history_entry_effective_reviewed_at_converts_naive_review_time_to_lima_
     effective = app_main._history_entry_effective_reviewed_at({"reviewed_at": "2026-04-15T07:51:20"})
 
     assert effective == "2026-04-15T02:51:20-05:00"
+
+
+def test_block_review_history_filters_placeholder_running_entries():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        placeholder_json = tmp_path / "placeholder.json"
+        completed_json = tmp_path / "completed.json"
+        placeholder_json.write_text(
+            '{"status":"running","path":"D:/demo.docx","request_id":"req-1"}',
+            encoding="utf-8",
+        )
+        completed_json.write_text(
+            '{"status":"done","reviewed_at":"2026-04-16T05:07:50","observations":[{"titulo_ia":"Obs 1"}]}',
+            encoding="utf-8",
+        )
+
+        block_data = {
+            "review_history": {
+                "word": [
+                    {"run_id": "run-placeholder", "status": "running", "review_json_path": str(placeholder_json)},
+                    {"run_id": "run-complete", "status": "done", "review_json_path": str(completed_json)},
+                ],
+                "cad": [],
+            },
+            "selected_review_runs": {"word": "run-placeholder", "cad": ""},
+        }
+
+        history = app_main._block_review_history(block_data, "word")
+
+        assert [item["run_id"] for item in history] == ["run-complete"]
